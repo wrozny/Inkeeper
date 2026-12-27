@@ -1,0 +1,10 @@
+import { Palette } from "std-widgets.slint";
+
+// Every colour and size of the app. Components use these names, never values of their own.
+export global Theme {
+    // Follows the light or dark setting of the system.
+    property <bool> dark: Palette.background.to-hsv().value < 0.5;
+
+    // Background of the main area.
+    out property <color> board: dark ? #141518 : #eff0f3;
+}

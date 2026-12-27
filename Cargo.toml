@@ -1,0 +1,19 @@
+[package]
+name = "inkeeper"
+description = "Minimalistic app for controlling your servers via SSH"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/wrozny/Inkeeper"
+publish = false
+
+[dependencies]
+# Only the software renderer: it needs no GPU context, which keeps memory use low.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+# Dependencies are optimised even in debug builds: the UI is drawn on the CPU.
+[profile.dev.package."*"]
+opt-level = 2
