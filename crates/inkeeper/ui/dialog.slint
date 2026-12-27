@@ -1,0 +1,76 @@
+import { Theme } from "theme.slint";
+import { Heading, IconButton } from "controls.slint";
+import { Toasts } from "toasts.slint";
+
+export enum DialogKind { none, settings, server, remove-server }
+
+// A card above the dimmed window, inside of it. Opens with `show()`. Give it the size of the
+// window; the title bar is covered as well, but not dimmed. The toolkit keeps the keyboard within
+// it and gives the focus back.
+export component Dialog inherits PopupWindow {
+    in property <string> title;
+    in property <length> card-width: 520px;
+    in property <length> card-height: card.preferred-height;
+    // The height below the title bar.
+    out property <length> room: root.height - Theme.bar;
+
+    close-policy: no-auto-close;
+    init => { keys.focus(); }
+
+    // Holds the focus until Tab moves it to the first control.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        TouchArea {
+            clicked => { root.close(); }
+        }
+        Rectangle {
+            y: Theme.bar;
+            height: root.room;
+            background: Theme.scrim;
+            Rectangle {
+                width: min(root.card-width, root.width - 32px);
+                height: min(root.card-height, root.room - 32px);
+                border-radius: Theme.radius;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+                accessible-role: groupbox;
+                accessible-label: root.title;
+
+                // Clicks on the card stay on the card.
+                TouchArea { }
+                card := VerticalLayout {
+                    padding: 20px;
+                    padding-top: 14px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        Heading {
+                            horizontal-stretch: 1;
+                            font-size: Theme.title;
+                            text: root.title;
+                            overflow: elide;
+                        }
+                        IconButton {
+                            label: @tr("Close");
+                            icon: @image-url("icons/close.svg");
+                            explain: false;
+                            clicked => { root.close(); }
+                        }
+                    }
+                    @children
+                }
+            }
+        }
+        // Those of the window are behind the dialog.
+        Toasts { }
+    }
+}

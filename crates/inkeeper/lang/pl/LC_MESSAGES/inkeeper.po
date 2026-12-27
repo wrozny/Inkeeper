@@ -1,0 +1,286 @@
+msgid ""
+msgstr ""
+"Language: pl\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Minimize"
+msgstr "Minimalizuj"
+
+msgid "Maximize"
+msgstr "Maksymalizuj"
+
+msgid "Restore"
+msgstr "Przywróć"
+
+msgid "Close window"
+msgstr "Zamknij okno"
+
+msgid "Close"
+msgstr "Zamknij"
+
+msgid "Settings…"
+msgstr "Ustawienia…"
+
+msgid "Settings"
+msgstr "Ustawienia"
+
+msgid "Appearance"
+msgstr "Wygląd"
+
+msgid "Language"
+msgstr "Język"
+
+msgid "Theme"
+msgstr "Motyw"
+
+msgid "Same as Windows"
+msgstr "Jak w Windows"
+
+msgid "Light"
+msgstr "Jasny"
+
+msgid "Dark"
+msgstr "Ciemny"
+
+msgid "Try again"
+msgstr "Spróbuj ponownie"
+
+msgid "Settings not saved"
+msgstr "Nie zapisano ustawień"
+
+msgid "Settings could not be read"
+msgstr "Nie udało się odczytać ustawień"
+
+msgid "Inkeeper starts with the defaults. The old file is kept as {}"
+msgstr "Inkeeper startuje z ustawieniami domyślnymi. Stary plik został zachowany jako {}"
+
+msgid "Servers not saved"
+msgstr "Nie zapisano serwerów"
+
+msgid "The list of servers could not be read"
+msgstr "Nie udało się odczytać listy serwerów"
+
+msgid "Inkeeper starts with an empty list. The old file is kept as {}"
+msgstr "Inkeeper startuje z pustą listą. Stary plik został zachowany jako {}"
+
+msgid "Connected"
+msgstr "Połączono"
+
+msgid "Not connected"
+msgstr "Brak połączenia"
+
+msgid "No connection"
+msgstr "Brak połączenia"
+
+msgid "Connecting…"
+msgstr "Łączenie…"
+
+msgid "Add server…"
+msgstr "Dodaj serwer…"
+
+msgid "Connect"
+msgstr "Połącz"
+
+msgid "Disconnect"
+msgstr "Rozłącz"
+
+msgid "Edit server…"
+msgstr "Edytuj serwer…"
+
+msgid "Remove server…"
+msgstr "Usuń serwer…"
+
+msgid "Address of the server"
+msgstr "Adres serwera"
+
+msgid "Enter the IP address or name."
+msgstr "Wpisz adres IP lub nazwę."
+
+msgid "IP address or name"
+msgstr "Adres IP lub nazwa"
+
+msgid "Port"
+msgstr "Port"
+
+msgid "1 to 65535"
+msgstr "1–65535"
+
+msgid "User"
+msgstr "Użytkownik"
+
+msgid "Enter the user on the server."
+msgstr "Wpisz użytkownika na serwerze."
+
+msgid "Private key file"
+msgstr "Plik klucza prywatnego"
+
+msgid "Enter the path of the key file."
+msgstr "Wpisz ścieżkę do pliku klucza."
+
+msgid "There is no such file."
+msgstr "Nie ma takiego pliku."
+
+msgid "Only the path is saved, never the key itself."
+msgstr "Zapisywana jest tylko ścieżka, nigdy sam klucz."
+
+msgid "Path of the file"
+msgstr "Ścieżka do pliku"
+
+msgid "Keys on this computer"
+msgstr "Klucze na tym komputerze"
+
+msgid "Name in Inkeeper"
+msgstr "Nazwa w Inkeeperze"
+
+msgid "Optional"
+msgstr "Opcjonalnie"
+
+msgid "Cancel"
+msgstr "Anuluj"
+
+msgid "Connect to your server"
+msgstr "Połącz się ze swoim serwerem"
+
+msgid "Add server"
+msgstr "Dodaj serwer"
+
+msgid "Edit server"
+msgstr "Edytuj serwer"
+
+msgid "Remove this server?"
+msgstr "Usunąć ten serwer?"
+
+msgid "Inkeeper forgets “{}”. The server itself and the key file stay as they are."
+msgstr "Inkeeper zapomni o „{}”. Sam serwer i plik klucza zostają bez zmian."
+
+msgid "Remove"
+msgstr "Usuń"
+
+msgid "Passphrase of the key"
+msgstr "Hasło do klucza"
+
+msgid "Connection lost"
+msgstr "Utracono połączenie"
+
+msgid "Server not found"
+msgstr "Nie znaleziono serwera"
+
+msgid "The server does not answer"
+msgstr "Serwer nie odpowiada"
+
+msgid "No SSH server on port {}"
+msgstr "Brak serwera SSH na porcie {}"
+
+msgid "Key file not found"
+msgstr "Nie znaleziono pliku klucza"
+
+msgid "This file is not a private key Inkeeper can read"
+msgstr "Ten plik nie jest kluczem prywatnym, który Inkeeper potrafi odczytać"
+
+msgid "The key is protected by a passphrase"
+msgstr "Klucz jest chroniony hasłem"
+
+msgid "Wrong passphrase"
+msgstr "Złe hasło"
+
+msgid "The server rejected the login"
+msgstr "Serwer odrzucił logowanie"
+
+msgid "First connection to this server"
+msgstr "Pierwsze połączenie z tym serwerem"
+
+msgid "The server has another key than before"
+msgstr "Serwer ma inny klucz niż wcześniej"
+
+msgid "Could not connect"
+msgstr "Nie udało się połączyć"
+
+msgid "Check the address and your internet connection."
+msgstr "Sprawdź adres i połączenie z internetem."
+
+msgid "Check the address and that the server is running. A firewall, or the security list in the cloud, has to let port {} through."
+msgstr "Sprawdź adres i czy serwer działa. Zapora albo lista zabezpieczeń (security list) w chmurze musi przepuszczać port {}."
+
+msgid "The computer answers, but not on this port."
+msgstr "Komputer odpowiada, ale nie na tym porcie."
+
+msgid "It does not know the user “{}” with this key. On Ubuntu in Oracle Cloud the user is called ubuntu."
+msgstr "Nie zna użytkownika „{}” z tym kluczem. Na Ubuntu w Oracle Cloud użytkownik nazywa się ubuntu."
+
+msgid "Inkeeper asks for it once per session and does not save it."
+msgstr "Inkeeper pyta o nie raz na sesję i go nie zapisuje."
+
+msgid "This is the fingerprint of its key. From now on Inkeeper warns you if another server answers in its place."
+msgstr "To odcisk jego klucza. Od teraz Inkeeper ostrzeże Cię, jeśli w jego miejscu odpowie inny serwer."
+
+msgid "Either the server was set up again, or someone is pretending to be it. Go on only if you know why the key has changed."
+msgstr "Albo serwer został postawiony od nowa, albo ktoś się pod niego podszywa. Kontynuuj tylko, jeśli wiesz, dlaczego klucz się zmienił."
+
+msgid "Fingerprint"
+msgstr "Odcisk"
+
+msgid "Trying again…"
+msgstr "Ponawiam próbę…"
+
+msgid "Next attempt in {} s"
+msgstr "Następna próba za {} s"
+
+msgid "Trust and connect"
+msgstr "Zaufaj i połącz"
+
+msgid "Trust the new key"
+msgstr "Zaufaj nowemu kluczowi"
+
+msgid "Try now"
+msgstr "Spróbuj teraz"
+
+msgid "Stop"
+msgstr "Zatrzymaj"
+
+msgid "Edit…"
+msgstr "Edytuj…"
+
+msgid "Waiting for you"
+msgstr "Czeka na Ciebie"
+
+msgid "Save"
+msgstr "Zapisz"
+
+msgid "Choose a file…"
+msgstr "Wybierz plik…"
+
+msgid "This is a folder. Choose the key file inside it."
+msgstr "To jest folder. Wybierz w nim plik klucza."
+
+msgid "Files"
+msgstr "Pliki"
+
+msgid "Loading…"
+msgstr "Wczytywanie…"
+
+msgid "Empty"
+msgstr "Pusty"
+
+msgid "No permission to open this folder"
+msgstr "Brak uprawnień do tego folderu"
+
+msgid "This folder is gone"
+msgstr "Tego folderu już nie ma"
+
+msgid "Could not be read: {}"
+msgstr "Nie udało się odczytać: {}"
+
+msgid "Refresh (F5)"
+msgstr "Odśwież (F5)"
+
+msgid "The files of this server cannot be shown"
+msgstr "Nie można pokazać plików tego serwera"
+
+msgid "Path"
+msgstr "Ścieżka"
+
+msgid "Size"
+msgstr "Rozmiar"
+
+msgid "Modified"
+msgstr "Zmieniono"

@@ -24,9 +24,9 @@ These rules are set by the owner:
 
 - **Custom title bar.** The app draws its own title bar and window buttons. The frame of the system is not used. Moving, resizing, maximizing and double-clicking the bar have to work as in any other Windows app.
 - **Custom menus.** Every context menu and drop-down menu is drawn by the app, never by the system.
-- **Everything inside the main window.** Dialogs, settings and every other window of the app are modal cards inside the main window, above its dimmed content. Never open a second system window.
+- **Everything inside the main window.** Dialogs, settings and every other window of the app are modal cards inside the main window, above its dimmed content. Never open a second system window. The only exception is the file dialog of Windows, for choosing files of this computer.
 - **Translatable from the start (i18n).** Every text the user sees goes through `@tr`, with translations in `lang/<code>/LC_MESSAGES/inkeeper.po`. No text is written directly into a component or into Rust code. Changing the language takes effect at once, without a restart.
-- **Light and dark theme.** Every screen works in both and is checked in both. Colours and sizes belong in `ui/theme.slint`, with a value for each theme. Components use their names, never values of their own.
+- **Light and dark theme.** Every screen works in both and is checked in both. Colours and sizes belong in `crates/inkeeper/ui/theme.slint`, with a value for each theme. Components use their names, never values of their own.
 
 ### Take it from Shive
 
@@ -45,10 +45,26 @@ These rules are set by the owner:
 
 The reasons behind these parts are in `DESIGN.md` and `docs/ui.md` of Shive.
 
+## Map
+
+| Place | Content |
+| --- | --- |
+| `crates/inkeeper-core` | Everything without an interface, because the MCP server will use it too: `connection.rs`, `files.rs` (SFTP), `host_keys.rs`, `servers.rs`, `settings.rs` |
+| `crates/inkeeper/ui` | The interface. `state.slint` is the boundary to Rust: `State` flows in, `Actions` flow out |
+| `crates/inkeeper/src` | `shell.rs` decides what the window shows, `link.rs` runs the connection in the background, `tree.rs` is the model of the file tree |
+| `crates/test-server`, `tests/e2e` | A local SSH server with files (names with a special meaning: `crates/test-server/src/files.rs`) and scenarios that drive the real window |
+
+## Safety
+
+- Of a private key only the path is stored. Neither the key nor its passphrase is ever written to the disk, a log or a message.
+- The key of a server is checked on every connection. Nothing may skip that check.
+- Tests use the local test server and their own `INKEEPER_HOME`. Never touch the real `%USERPROFILE%\.inkeeper` or a real server of the owner in a test.
+
 ## Checks
 
 ```powershell
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo run
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1               # everything
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -Part Window  # Lint, Core or Window only
+python tests\e2e\run.py window_passphrase                               # selected scenarios
+cargo run -p inkeeper                                                   # the app itself
 ```

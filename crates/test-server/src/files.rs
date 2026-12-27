@@ -1,0 +1,240 @@
+//! SFTP on a folder of this computer, which plays the whole file system of a server.
+//!
+//! Windows cannot hold everything Linux can, so some names stand for something else:
+//! `%BF` in a name is that byte, `locked…` may not be opened, `x.@link` is the link `x` to the path
+//! in the file, and `x.@many` is a folder `x` with as many files as the number in the file.
+
+use russh_sftp::{
+    protocol::{
+        Attrs, File, FileAttributes, FileMode, Handle, Name, SftpHandle, SftpString, Status,
+        StatusCode, Version,
+    },
+    server::Handler,
+};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const HOME: &str = "/home/ubuntu";
+/// As many as OpenSSH puts into one answer.
+const PART: usize = 100;
+
+pub struct Files {
+    pub root: PathBuf,
+    /// Plays a slow line.
+    pub delay: Duration,
+    pub open: HashMap<Vec<u8>, Vec<File>>,
+}
+
+enum Found {
+    Folder(PathBuf),
+    File(PathBuf),
+    Many(usize),
+}
+
+fn encode(name: &[u8]) -> String {
+    String::from_utf8(name.to_vec())
+        .unwrap_or_else(|_| name.iter().map(|byte| encoded(*byte)).collect())
+}
+
+fn encoded(byte: u8) -> String {
+    if byte.is_ascii() {
+        char::from(byte).to_string()
+    } else {
+        format!("%{byte:02X}")
+    }
+}
+
+fn decode(name: &str) -> Vec<u8> {
+    let (mut bytes, mut rest) = (Vec::new(), name.as_bytes());
+    while let Some((&first, after)) = rest.split_first() {
+        let code = after
+            .get(..2)
+            .and_then(|code| std::str::from_utf8(code).ok());
+        match code.and_then(|code| u8::from_str_radix(code, 16).ok()) {
+            Some(byte) if first == b'%' => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(first);
+                rest = after;
+            }
+        }
+    }
+    bytes
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    path.with_file_name(format!(
+        "{}{ending}",
+        path.file_name().unwrap_or_default().display()
+    ))
+}
+
+impl Files {
+    /// Follows the path and all links in it.
+    fn find(&self, path: &[u8], hops: u8) -> Result<Found, StatusCode> {
+        let mut at = Found::Folder(self.root.clone());
+        for part in path
+            .split(|byte| *byte == b'/')
+            .filter(|part| !part.is_empty())
+        {
+            let place = match at {
+                Found::Folder(folder) => folder.join(encode(part)),
+                Found::Many(_) => {
+                    at = Found::File(self.root.clone());
+                    continue;
+                }
+                Found::File(_) => return Err(StatusCode::NoSuchFile),
+            };
+            at = if let Ok(target) = fs::read_to_string(beside(&place, ".@link")) {
+                if hops == 0 {
+                    return Err(StatusCode::Failure);
+                }
+                self.find(target.trim().as_bytes(), hops - 1)?
+            } else if let Ok(count) = fs::read_to_string(beside(&place, ".@many")) {
+                Found::Many(count.trim().parse().expect("a number"))
+            } else if place.is_dir() {
+                Found::Folder(place)
+            } else if place.exists() {
+                Found::File(place)
+            } else {
+                return Err(StatusCode::NoSuchFile);
+            };
+        }
+        Ok(at)
+    }
+
+    fn list(&self, path: &[u8]) -> Result<Vec<File>, StatusCode> {
+        let folder = match self.find(path, 8)? {
+            Found::Folder(folder) => folder,
+            Found::Many(count) => {
+                let files = (0..count).map(|at| {
+                    File::new(
+                        format!("file-{at:05}.txt"),
+                        attributes(FileMode::REG, at as u64, 0),
+                    )
+                });
+                return Ok(files.collect());
+            }
+            Found::File(_) => return Err(StatusCode::Failure),
+        };
+        if folder
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("locked"))
+        {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let entries = fs::read_dir(folder)
+            .map_err(|_| StatusCode::Failure)?
+            .flatten();
+        let mut files = vec![
+            File::new(".", attributes(FileMode::DIR, 0, 0)),
+            File::new("..", attributes(FileMode::DIR, 0, 0)),
+        ];
+        files.extend(entries.map(|entry| {
+            let name = entry.file_name().into_string().expect("a readable name");
+            if let Some(name) = name.strip_suffix(".@link") {
+                File::new(decode(name), attributes(FileMode::LNK, 9, 0))
+            } else if let Some(name) = name.strip_suffix(".@many") {
+                File::new(decode(name), attributes(FileMode::DIR, 0, 0))
+            } else {
+                File::new(decode(&name), real(&entry.path()))
+            }
+        }));
+        Ok(files)
+    }
+}
+
+fn attributes(kind: FileMode, size: u64, modified: u32) -> FileAttributes {
+    let mut attributes = FileAttributes::empty();
+    attributes.size = Some(size);
+    attributes.permissions = Some(0o644);
+    attributes.atime = Some(modified);
+    attributes.mtime = Some(modified);
+    attributes.set_type(kind);
+    attributes
+}
+
+fn real(path: &Path) -> FileAttributes {
+    let about = fs::metadata(path).expect("a file that exists");
+    let modified = about
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    attributes(
+        if about.is_dir() {
+            FileMode::DIR
+        } else {
+            FileMode::REG
+        },
+        about.len(),
+        modified.map_or(0, |time| time.as_secs() as u32),
+    )
+}
+
+impl Handler for Files {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> StatusCode {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        Ok(Version::new())
+    }
+
+    async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        let path = if path == "." {
+            SftpString::from(HOME)
+        } else {
+            path
+        };
+        Ok(Name {
+            id,
+            files: vec![File::dummy(path)],
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
+        let attrs = match self.find(path.as_bytes(), 8)? {
+            Found::Folder(path) | Found::File(path) => real(&path),
+            Found::Many(_) => attributes(FileMode::DIR, 0, 0),
+        };
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
+        let mut files = self.list(path.as_bytes())?;
+        files.reverse();
+        let handle = id.to_string().into_bytes();
+        self.open.insert(handle.clone(), files);
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
+        tokio::time::sleep(self.delay).await;
+        let left = self
+            .open
+            .get_mut(handle.as_bytes())
+            .ok_or(StatusCode::Failure)?;
+        if left.is_empty() {
+            return Err(StatusCode::Eof);
+        }
+        let mut files = left.split_off(left.len().saturating_sub(PART));
+        files.reverse();
+        Ok(Name { id, files })
+    }
+
+    async fn close(&mut self, _: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
+        self.open.remove(handle.as_bytes());
+        Err(StatusCode::Ok)
+    }
+}

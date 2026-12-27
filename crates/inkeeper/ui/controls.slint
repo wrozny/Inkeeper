@@ -1,0 +1,252 @@
+import { Theme } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: Theme.body;
+    vertical-alignment: center;
+}
+
+export component Muted inherits Label {
+    color: Theme.muted;
+    font-size: Theme.small;
+}
+
+export component Heading inherits Label {
+    font-weight: 600;
+}
+
+export component Icon inherits Image {
+    width: 16px;
+    height: 16px;
+    colorize: Theme.muted;
+    accessible-role: none;
+}
+
+// Everything clickable is built on this: hover, press, selection, keyboard, accessibility.
+export component Pressable inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <color> base: transparent;
+    in property <color> outline: transparent;
+    in property <bool> enabled: true;
+    callback clicked();
+    callback focused();
+    // Right click or the menu key, with the position for the menu.
+    callback menu-requested(length, length);
+    out property <bool> has-hover: touch.has-hover;
+
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    border-radius: Theme.radius;
+    background: root.base;
+    border-width: 1px;
+    border-color: root.outline;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        focus-gained => { root.focused(); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                if root.enabled {
+                    root.clicked();
+                }
+                return accept;
+            }
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.menu-requested(root.width / 2, root.height / 2);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                root.menu-requested(self.mouse-x, self.mouse-y);
+            }
+        }
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    Rectangle {
+        border-radius: root.border-radius;
+        background: !root.enabled ? transparent
+            : touch.pressed ? Theme.pressed
+            : root.selected ? Theme.selected
+            : touch.has-hover ? Theme.hover
+            : transparent;
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+        animate background { duration: Theme.quick; }
+    }
+
+    @children
+}
+
+export component TextButton inherits Pressable {
+    in property <bool> main;
+    // Destroys data.
+    in property <bool> danger;
+    in property <image> icon;
+    property <color> ink: !root.enabled ? Theme.muted : root.main ? Theme.board : root.danger ? Theme.error : Theme.text;
+
+    height: Theme.control;
+    horizontal-stretch: 0;
+    base: !root.main || !root.enabled ? Theme.selected : root.danger ? Theme.error : Theme.text;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.icon;
+                colorize: root.ink;
+            }
+        }
+        Label {
+            text: root.label;
+            color: root.ink;
+        }
+    }
+}
+
+// What a tooltip looks like. Slint lays every tooltip on a plate of its own, in other colours. This
+// one covers it, as long as both have the same corners and the content tells its true size.
+component Plate inherits Rectangle {
+    background: Theme.card;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+// The icon alone does not explain itself, so its name is also the tooltip.
+export component IconButton inherits Pressable {
+    in property <image> icon;
+    in property <bool> explain: true;
+
+    width: 28px;
+    height: 28px;
+
+    Icon { source: root.icon; }
+    if root.explain: Rectangle {
+        Tooltip {
+            Plate {
+                HorizontalLayout {
+                    padding: 8px;
+                    Label { text: root.label; }
+                }
+            }
+        }
+    }
+}
+
+// Read-only text that can be selected and copied.
+export component Prose inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.text;
+    font-size: Theme.body;
+    line-height-factor: 1.1;
+    selection-background-color: Theme.muted.with-alpha(35%);
+    selection-foreground-color: Theme.text;
+}
+
+// A text the user types. The text is always up to date, there is nothing to save.
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <bool> secret;
+    in property <bool> invalid;
+    // Room for a button inside, on the right.
+    in property <length> room-right;
+    callback accepted();
+
+    height: Theme.control;
+    border-radius: 6px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.text : root.invalid ? Theme.error : Theme.border;
+    forward-focus: input;
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    Rectangle {
+        x: 10px;
+        width: root.width - 20px - root.room-right;
+        clip: true;
+        if input.text == "": Muted {
+            x: 0px;
+            width: parent.width;
+            height: parent.height;
+            font-size: Theme.body;
+            text: root.placeholder;
+            overflow: elide;
+            accessible-role: none;
+        }
+        input := TextInput {
+            // Moves the text so that the cursor stays in sight.
+            property <length> shift;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.shift));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            height: parent.height;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            accessible-placeholder-text: root.placeholder;
+            accessible-value: root.secret ? "" : self.text;
+            input-type: root.secret ? InputType.password : InputType.text;
+            single-line: true;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: Theme.body;
+            selection-background-color: Theme.muted.with-alpha(35%);
+            selection-foreground-color: Theme.text;
+            cursor-position-changed(at) => {
+                if at.x + self.shift < 0px {
+                    self.shift = -at.x;
+                } else if at.x + self.shift > parent.width - self.text-cursor-width {
+                    self.shift = parent.width - at.x - self.text-cursor-width;
+                }
+            }
+            accepted => { root.accepted(); }
+        }
+    }
+    @children
+}
+
+// A field with its name above and, when something is wrong with it, the reason below.
+export component Labeled inherits VerticalLayout {
+    in property <string> label;
+    in property <string> problem;
+    in property <string> hint;
+    spacing: 5px;
+    alignment: start;
+    Muted { text: root.label; }
+    @children
+    if root.problem != "" || root.hint != "": Muted {
+        text: root.problem != "" ? root.problem : root.hint;
+        color: root.problem != "" ? Theme.error : Theme.muted;
+        wrap: word-wrap;
+    }
+}

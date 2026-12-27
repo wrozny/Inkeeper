@@ -1,0 +1,105 @@
+import { Theme } from "theme.slint";
+import { Heading, Icon, IconButton, TextButton, Prose } from "controls.slint";
+import { State, Actions, ToastRow, ToastKind } from "state.slint";
+
+// A dialog repeats the messages in front of it, so each can be on the screen twice.
+global Pointed {
+    // The message under the pointer. It stays until the pointer is gone.
+    in-out property <int> toast;
+}
+
+component Toast inherits Rectangle {
+    in property <ToastRow> toast;
+    property <ToastKind> kind: root.toast.kind;
+    property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved;
+    property <string> title: root.kind == ToastKind.settings-not-saved ? @tr("Settings not saved")
+        : root.kind == ToastKind.servers-not-saved ? @tr("Servers not saved")
+        : root.kind == ToastKind.servers-set-aside || root.kind == ToastKind.servers-locked
+            ? @tr("The list of servers could not be read")
+        : @tr("Settings could not be read");
+    property <string> message: root.kind == ToastKind.settings-set-aside
+            ? @tr("Inkeeper starts with the defaults. The old file is kept as {}", toast.detail)
+        : root.kind == ToastKind.servers-set-aside
+            ? @tr("Inkeeper starts with an empty list. The old file is kept as {}", toast.detail)
+        : toast.detail;
+    property <string> action: root.failed ? @tr("Try again") : "";
+
+    width: 360px;
+    border-radius: Theme.radius;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: text;
+    accessible-label: root.title;
+    accessible-description: root.message;
+
+    // A failure stays until it is retried or dismissed.
+    Timer {
+        interval: 10s;
+        running: !root.failed && Pointed.toast != root.toast.id;
+        triggered => { Actions.dismiss-toast(root.toast.id); }
+    }
+    // Around the content, because a button would hide the pointer from an area beside it.
+    TouchArea {
+        changed has-hover => {
+            if self.has-hover {
+                Pointed.toast = root.toast.id;
+            } else if Pointed.toast == root.toast.id {
+                Pointed.toast = 0;
+            }
+        }
+        HorizontalLayout {
+            padding: 12px;
+            padding-right: 8px;
+            spacing: 10px;
+            VerticalLayout {
+                padding-top: 6px;
+                alignment: start;
+                Icon {
+                    source: root.failed ? @image-url("icons/error.svg") : @image-url("icons/info.svg");
+                    colorize: root.failed ? Theme.error : Theme.info;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                Heading {
+                    height: 28px;
+                    text: root.title;
+                }
+                Prose { text: root.message; }
+                if root.action != "": HorizontalLayout {
+                    alignment: start;
+                    TextButton {
+                        label: root.action;
+                        clicked => { Actions.toast-action(root.toast.id); }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                IconButton {
+                    label: @tr("Close");
+                    icon: @image-url("icons/close.svg");
+                    explain: false;
+                    clicked => { Actions.dismiss-toast(root.toast.id); }
+                }
+            }
+        }
+    }
+}
+
+// Lies above everything else and finds its own place in the bottom right corner.
+export component Toasts inherits Rectangle {
+    VerticalLayout {
+        x: parent.width - self.width - 16px;
+        y: parent.height - self.height - 16px;
+        width: 360px;
+        height: self.preferred-height;
+        spacing: 8px;
+        for toast in State.toasts: Toast { toast: toast; }
+    }
+}

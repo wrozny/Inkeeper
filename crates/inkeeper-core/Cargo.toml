@@ -1,0 +1,18 @@
+[package]
+name = "inkeeper-core"
+description = "Servers, SSH connections and settings of Inkeeper, without any interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `ring` instead of `aws-lc-rs`, which needs more tools to build on Windows.
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs"] }
+# Names of files on Linux are bytes, not always text. `raw-string` keeps them as they are.
+russh-sftp = { version = "4", features = ["raw-string"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

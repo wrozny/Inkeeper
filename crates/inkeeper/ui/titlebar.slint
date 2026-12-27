@@ -1,0 +1,186 @@
+import { Theme } from "theme.slint";
+import { Label, Muted, Icon, Pressable } from "controls.slint";
+import { Menu, MenuItem, MenuSeparator } from "menu.slint";
+import { DialogKind } from "dialog.slint";
+import { State, Actions, Link, Problem } from "state.slint";
+
+component WindowButton inherits Pressable {
+    in property <image> icon;
+    width: 46px;
+    border-radius: 0px;
+    Icon {
+        source: root.icon;
+        colorize: Theme.text;
+    }
+}
+
+// Replaces the title bar of Windows and holds the menu with the servers.
+export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    callback open-dialog(DialogKind);
+    callback minimize();
+    callback toggle-maximized();
+    callback close();
+
+    background: Theme.panel;
+    height: Theme.bar;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    // Behind the controls, so it only gets what they leave.
+    WindowMoveArea {
+        grip := TouchArea {
+            double-clicked => { root.toggle-maximized(); }
+        }
+    }
+
+    // A dialog opens once the menu is gone. The menu gives the focus back when it closes, which
+    // would take it from the dialog.
+    property <DialogKind> chosen-dialog;
+    property <bool> menu-open: menu.is-open;
+    changed menu-open => {
+        if !root.menu-open && root.chosen-dialog != DialogKind.none {
+            root.open-dialog(root.chosen-dialog);
+            root.chosen-dialog = DialogKind.none;
+        }
+    }
+
+    property <bool> has-server: State.server.id != 0;
+    // Nothing is wrong, the user just has to answer.
+    property <bool> asks: State.problem == Problem.host-key-unknown || State.problem == Problem.passphrase-needed;
+    property <string> link-text: State.link == Link.connected ? @tr("Connected")
+        : root.asks ? @tr("Waiting for you")
+        : State.link == Link.off ? @tr("Not connected")
+        : State.link == Link.stopped ? @tr("No connection")
+        : @tr("Connecting…");
+
+    HorizontalLayout {
+        padding-left: 14px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/inkeeper.svg");
+                width: 20px;
+                height: 20px;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            padding-left: 6px;
+            opener := Pressable {
+                label: root.has-server ? State.server.name : "Inkeeper";
+                accessible-description: root.has-server ? root.link-text : "";
+                height: Theme.control;
+                horizontal-stretch: 0;
+                selected: menu.is-open;
+                clicked => { menu.show(); }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    if root.has-server: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: State.link == Link.connected ? Theme.good
+                                : State.link == Link.stopped && !root.asks ? Theme.error : Theme.muted;
+                        }
+                    }
+                    Label {
+                        text: opener.label;
+                        font-weight: 600;
+                        max-width: 260px;
+                        overflow: elide;
+                    }
+                    // The dot alone would leave the state to the colour.
+                    if root.has-server && State.link != Link.connected: Muted { text: root.link-text; }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { source: @image-url("icons/chevron.svg"); }
+                    }
+                }
+                menu := Menu {
+                    y: opener.height + 2px;
+                    // After the servers.
+                    property <int> next: State.servers.length;
+                    rows: root.has-server ? self.next + 5 : 1;
+                    for server[i] in State.servers: MenuItem {
+                        index: i;
+                        label: server.name;
+                        icon: @image-url("icons/server.svg");
+                        checked: server.id == State.server.id;
+                        chosen => { Actions.open-server(server.id); }
+                    }
+                    if root.has-server: MenuItem {
+                        index: menu.next;
+                        label: @tr("Add server…");
+                        icon: @image-url("icons/plus.svg");
+                        chosen => {
+                            Actions.edit-server(0);
+                            root.chosen-dialog = DialogKind.server;
+                        }
+                    }
+                    if root.has-server: MenuSeparator { }
+                    if root.has-server: MenuItem {
+                        index: menu.next + 1;
+                        label: State.link == Link.off || State.link == Link.stopped ? @tr("Connect") : @tr("Disconnect");
+                        icon: @image-url("icons/plug.svg");
+                        chosen => {
+                            if State.link == Link.off || State.link == Link.stopped {
+                                Actions.connect();
+                            } else {
+                                Actions.disconnect();
+                            }
+                        }
+                    }
+                    if root.has-server: MenuItem {
+                        index: menu.next + 2;
+                        label: @tr("Edit server…");
+                        icon: @image-url("icons/rename.svg");
+                        chosen => {
+                            Actions.edit-server(State.server.id);
+                            root.chosen-dialog = DialogKind.server;
+                        }
+                    }
+                    if root.has-server: MenuItem {
+                        index: menu.next + 3;
+                        label: @tr("Remove server…");
+                        icon: @image-url("icons/trash.svg");
+                        danger: true;
+                        chosen => { root.chosen-dialog = DialogKind.remove-server; }
+                    }
+                    if root.has-server: MenuSeparator { }
+                    MenuItem {
+                        index: root.has-server ? menu.next + 4 : 0;
+                        label: @tr("Settings…");
+                        icon: @image-url("icons/settings.svg");
+                        chosen => { root.chosen-dialog = DialogKind.settings; }
+                    }
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        WindowButton {
+            label: @tr("Minimize");
+            icon: @image-url("icons/minimize.svg");
+            clicked => { root.minimize(); }
+        }
+        WindowButton {
+            label: root.maximized ? @tr("Restore") : @tr("Maximize");
+            icon: root.maximized ? @image-url("icons/restore.svg") : @image-url("icons/maximize.svg");
+            clicked => { root.toggle-maximized(); }
+        }
+        WindowButton {
+            label: @tr("Close window");
+            icon: @image-url("icons/close.svg");
+            clicked => { root.close(); }
+        }
+    }
+}
