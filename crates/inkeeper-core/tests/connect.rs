@@ -5,6 +5,7 @@ use inkeeper_core::{
     files::{self, Files, Problem},
     host_keys, key_files,
     servers::{self, Server, Servers},
+    transfer::{Failure as Failed, Progress, download},
 };
 use std::{
     io::{BufRead, BufReader},
@@ -151,7 +152,81 @@ async fn list_files(world: &World, connection: &Connection) {
     assert_eq!(files.list(b"/nowhere").await, Err(Problem::Missing));
 }
 
-#[tokio::test]
+/// Files and folders arrive complete, replace nothing and leave nothing behind when they fail.
+async fn download_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu");
+    let here = world.folder.join("Downloads");
+    // No multiple of anything, so that a part in the wrong place shows.
+    let content: Vec<u8> = (0..5_000_011u32)
+        .map(|n| (n.wrapping_mul(n) >> 7) as u8)
+        .collect();
+    std::fs::create_dir_all(home.join("site/deep/empty")).unwrap();
+    std::fs::create_dir_all(home.join("site/locked-folder")).unwrap();
+    for (name, bytes) in [
+        ("big.bin", content.as_slice()),
+        ("site/deep/big.bin", &content),
+        ("site/nothing", b""),
+        ("site/plain.txt", b"1"),
+        ("site/locked.txt", b"secret"),
+        ("site/around.@link", b"/home/ubuntu/site"),
+        ("site/linked.@link", b"/home/ubuntu/site/deep/big.bin"),
+    ] {
+        std::fs::write(home.join(name), bytes).unwrap();
+    }
+    let files = Files::open(connection).await.unwrap();
+    let list = files.list(b"/home/ubuntu").await.unwrap();
+    let get = async |name: &str| {
+        let entry = list
+            .iter()
+            .find(|entry| entry.name == name.as_bytes())
+            .unwrap();
+        let path = files::join(b"/home/ubuntu", name.as_bytes());
+        let progress = Progress::default();
+        let result = download(&files, &path, entry, &here, &progress).await;
+        (
+            result,
+            progress.done.into_inner(),
+            progress.total.into_inner(),
+        )
+    };
+
+    let (first, done, total) = get("big.bin").await;
+    let first = first.unwrap();
+    assert_eq!(first.path, here.join("big.bin"));
+    assert!(
+        std::fs::read(first.path).unwrap() == content,
+        "content differs"
+    );
+    assert_eq!((done, total), (content.len() as u64, content.len() as u64));
+    assert_eq!(
+        get("big.bin").await.0.unwrap().path,
+        here.join("big (2).bin")
+    );
+
+    let site = get("site").await.0.unwrap();
+    assert_eq!(site.path, here.join("site"));
+    // The locked file, the locked folder and the link to a folder.
+    assert_eq!(site.skipped, 3);
+    for name in ["deep/big.bin", "linked"] {
+        assert!(
+            std::fs::read(site.path.join(name)).unwrap() == content,
+            "{name} differs"
+        );
+    }
+    assert!(site.path.join("deep/empty").is_dir());
+    assert_eq!(std::fs::read(site.path.join("nothing")).unwrap(), b"");
+    assert!(!site.path.join("locked.txt").exists());
+
+    let before = std::fs::read_dir(&here).unwrap().count();
+    let denied = Failed::Server(Problem::Denied);
+    assert_eq!(get("locked").await.0.unwrap_err(), denied);
+    // Cancelled in the middle.
+    let cancelled = tokio::time::timeout(std::time::Duration::from_millis(3), get("big.bin")).await;
+    assert!(cancelled.is_err(), "too fast to cancel");
+    assert_eq!(std::fs::read_dir(&here).unwrap().count(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connecting() {
     let mut world = World::new();
     let host_key = world.key("host", "ed25519", "");
@@ -177,6 +252,7 @@ async fn connecting() {
     let connection = connect(&server, None).await.unwrap();
 
     list_files(&world, &connection).await;
+    download_files(&world, &connection).await;
 
     // The end of the connection is noticed.
     world.stop();

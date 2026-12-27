@@ -117,6 +117,8 @@ class Window:
         extra = {
             "INKEEPER_HOME": str(env.home),
             "USERPROFILE": str(env.path),
+            # Windows would name the real one.
+            "INKEEPER_DOWNLOADS": str(env.path / "Downloads"),
             "SLINT_MCP_PORT": str(self._port),
             "SLINT_BACKEND": "headless-software",
             **variables,

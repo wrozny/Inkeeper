@@ -284,3 +284,63 @@ msgstr "Rozmiar"
 
 msgid "Modified"
 msgstr "Zmieniono"
+
+msgid "Download"
+msgstr "Pobierz na komputer"
+
+msgid "Downloaded"
+msgstr "Pobrano"
+
+msgid "Downloads stopped"
+msgstr "Pobieranie przerwane"
+
+msgid "The disk is full"
+msgstr "Dysk jest pełny"
+
+msgid "Not downloaded"
+msgstr "Nie pobrano"
+
+msgid "Left out: {}. These are files without permission to read, special files and links to folders."
+msgstr "Pominięto: {}. To pliki bez uprawnień do odczytu, pliki specjalne i dowiązania do folderów."
+
+msgid "The connection to the server was closed."
+msgstr "Połączenie z serwerem zostało zamknięte."
+
+msgid "No permission to read {}"
+msgstr "Brak uprawnień do odczytu {}"
+
+msgid "{} is no longer on the server"
+msgstr "{} nie ma już na serwerze"
+
+msgid "There is no room on this computer for {}"
+msgstr "Na tym komputerze nie ma miejsca na {}"
+
+msgid "Show in folder"
+msgstr "Pokaż w folderze"
+
+msgid "Folder for downloads"
+msgstr "Folder na pobrane pliki"
+
+msgid "Change…"
+msgstr "Zmień…"
+
+msgid "Downloads"
+msgstr "Pobieranie"
+
+msgid "Waiting for the connection"
+msgstr "Czeka na połączenie"
+
+msgid "Starting…"
+msgstr "Rozpoczynanie…"
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Downloading {}"
+msgstr "Pobieranie {}"
+
+msgid "{0}, {1} more waiting"
+msgstr "{0}, w kolejce: {1}"
+
+msgid "Cancel download"
+msgstr "Anuluj pobieranie"

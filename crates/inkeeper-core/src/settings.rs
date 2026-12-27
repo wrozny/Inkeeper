@@ -11,6 +11,8 @@ pub struct Settings {
     pub theme: String,
     /// Code of the language; empty until one is chosen, which follows Windows.
     pub language: String,
+    /// Where downloads go; empty until one is chosen, which means the downloads folder of Windows.
+    pub downloads: PathBuf,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,

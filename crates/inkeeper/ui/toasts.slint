@@ -11,18 +11,31 @@ global Pointed {
 component Toast inherits Rectangle {
     in property <ToastRow> toast;
     property <ToastKind> kind: root.toast.kind;
-    property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved;
+    property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved || root.not-downloaded;
+    property <bool> not-downloaded: root.kind == ToastKind.download-failed || root.kind == ToastKind.download-denied
+        || root.kind == ToastKind.download-missing || root.kind == ToastKind.disk-full;
+    property <bool> downloaded: root.kind == ToastKind.downloaded || root.kind == ToastKind.downloaded-partly;
     property <string> title: root.kind == ToastKind.settings-not-saved ? @tr("Settings not saved")
         : root.kind == ToastKind.servers-not-saved ? @tr("Servers not saved")
         : root.kind == ToastKind.servers-set-aside || root.kind == ToastKind.servers-locked
             ? @tr("The list of servers could not be read")
+        : root.downloaded ? @tr("Downloaded")
+        : root.kind == ToastKind.downloads-stopped ? @tr("Downloads stopped")
+        : root.kind == ToastKind.disk-full ? @tr("The disk is full")
+        : root.not-downloaded ? @tr("Not downloaded")
         : @tr("Settings could not be read");
     property <string> message: root.kind == ToastKind.settings-set-aside
             ? @tr("Inkeeper starts with the defaults. The old file is kept as {}", toast.detail)
         : root.kind == ToastKind.servers-set-aside
             ? @tr("Inkeeper starts with an empty list. The old file is kept as {}", toast.detail)
+        : root.kind == ToastKind.downloaded-partly
+            ? @tr("Left out: {}. These are files without permission to read, special files and links to folders.", toast.detail)
+        : root.kind == ToastKind.downloads-stopped ? @tr("The connection to the server was closed.")
+        : root.kind == ToastKind.download-denied ? @tr("No permission to read {}", toast.detail)
+        : root.kind == ToastKind.download-missing ? @tr("{} is no longer on the server", toast.detail)
+        : root.kind == ToastKind.disk-full ? @tr("There is no room on this computer for {}", toast.detail)
         : toast.detail;
-    property <string> action: root.failed ? @tr("Try again") : "";
+    property <string> action: root.failed ? @tr("Try again") : root.downloaded ? @tr("Show in folder") : "";
 
     width: 360px;
     border-radius: Theme.radius;

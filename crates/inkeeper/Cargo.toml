@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 inkeeper-core.workspace = true
+# Knows where the downloads folder of Windows is, also when the user has moved it.
+dirs = "6"
 # Times in the time zone of this computer. Already part of the SFTP library.
 jiff = "1"
 rfd = "0.18"

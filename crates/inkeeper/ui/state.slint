@@ -3,6 +3,8 @@
 export enum ToastKind {
     settings-not-saved, settings-set-aside, settings-locked,
     servers-not-saved, servers-set-aside, servers-locked,
+    downloaded, downloaded-partly, downloads-stopped,
+    download-failed, download-denied, download-missing, disk-full,
 }
 export struct ToastRow { id: int, kind: ToastKind, detail: string }
 
@@ -26,7 +28,10 @@ export enum FileKind { folder, file, loading, empty, denied, missing, failed }
 // The detail is the size of a file or the reason of a failure.
 export struct FileRow {
     id: int, kind: FileKind, name: string, detail: string, depth: int, open: bool, link: bool, hidden: bool,
+    can-download: bool,
 }
+// The percentage is -1 while it is unknown. Without a name nothing is being downloaded.
+export struct DownloadInfo { name: string, percent: int, waiting: int, running: bool }
 export struct FileInfo { id: int, name: string, path: string, size: string, modified: string }
 export enum FileMove { up, down, page-up, page-down, first, last, into, out }
 
@@ -62,6 +67,8 @@ export global State {
     // Why the server shows no files at all.
     in property <string> files-problem;
     in property <FileInfo> file;
+    in property <DownloadInfo> download;
+    in property <string> downloads-folder;
 }
 
 export global Actions {
@@ -88,8 +95,14 @@ export global Actions {
 
     callback select-file(int);
     callback toggle-folder(int);
+    // The row of the chosen file, -1 when it is out of sight in a closed folder.
+    callback select-row() -> int;
     // Both return the row that has to be in sight, -1 for none. The page is a number of rows.
     callback move-in-files(FileMove, int) -> int;
     callback search-files(string) -> int;
     callback refresh-files();
+    callback download-file(int);
+    // Stops the one that runs; the next one starts.
+    callback cancel-download();
+    callback pick-downloads();
 }

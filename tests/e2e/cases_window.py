@@ -67,8 +67,8 @@ def window_settings_by_keyboard(env):
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.shows("Settings", "Groupbox")
-    # Close, the tab, then the language.
-    for _ in range(3):
+    # Close, the two tabs, then the language.
+    for _ in range(4):
         window.key(window.TAB)
     window.key(window.RETURN)
     window.shows("Polski", "Button")
@@ -444,3 +444,71 @@ def window_files_many(env):
     window.shows("file-00040.txt", "ListItem")
     assert slowest < 0.4, f"a key took {slowest:.2f} s"
     return f"slowest key {slowest * 1000:.0f} ms"
+
+
+def download(window, name):
+    window.click(name, "ListItem", button="Right")
+    window.click("Download")
+
+
+@case
+def window_download(env):
+    """The menu of a file downloads it, that of a folder everything in it. Nothing is replaced, and
+    a file that may not be read says so. The keyboard opens the menu as well."""
+    content = bytes(range(256)) * 9000
+    (env.files / "data.bin").write_bytes(content)
+    (env.files / "locked.txt").write_text("")
+    (env.files / "site" / "deep").mkdir(parents=True)
+    (env.files / "site" / "deep" / "data.bin").write_bytes(content)
+    (env.files / "site" / "locked").write_text("")
+    window, _, _ = with_files(env)
+    here = env.path / "Downloads"
+    download(window, "data.bin")
+    window.shows("Downloaded")
+    assert (here / "data.bin").read_bytes() == content
+    window.click("Close")
+    window.hides("Downloaded")
+    window.key(window.MENU)
+    window.shows("Download", "Button")
+    window.key(window.DOWN)
+    window.key(window.RETURN)
+    window.wait(lambda: (here / "data (2).bin").read_bytes() == content)
+
+    download(window, "site")
+    window.wait(lambda: (here / "site" / "deep" / "data.bin").read_bytes() == content)
+    window.wait(lambda: any("Left out: 1." in t.get("accessibleDescription", "") for t in window.all("Downloaded")))
+    download(window, "locked.txt")
+    window.shows("Not downloaded")
+    assert sorted(p.name for p in here.iterdir()) == ["data (2).bin", "data.bin", "site"]
+    # The whole server is not offered.
+    window.click("/", "ListItem", button="Right")
+    time.sleep(0.3)
+    window.hides("Download", "Button")
+
+
+@case
+def window_download_interrupted(env):
+    """A download goes on by itself after a lost connection, can be cancelled, and never leaves half
+    a file. The next one in the queue starts then."""
+    content = bytes(range(251)) * 20000
+    (env.files / "big.bin").write_bytes(content)
+    (env.files / "small.txt").write_text("1")
+    window, server, serve = with_files(env, delay=15)
+    here = env.path / "Downloads"
+    download(window, "big.bin")
+    window.shows("Downloading big.bin")
+    window.wait(lambda: any(here.iterdir()))
+    stop(server)
+    window.shows("Connection lost", "Groupbox")
+    window.wait(lambda: window.all("Downloading big.bin")[0]["accessibleValue"] == "Waiting for the connection")
+    window.wait(lambda: not any(here.iterdir()))
+    serve()
+    connected(window)
+    window.wait(lambda: (here / "big.bin").read_bytes() == content, 20)
+    window.hides("Downloading big.bin")
+
+    download(window, "big.bin")
+    download(window, "small.txt")
+    window.click("Cancel download")
+    window.wait(lambda: (here / "small.txt").read_text() == "1")
+    assert sorted(p.name for p in here.iterdir()) == ["big.bin", "small.txt"]

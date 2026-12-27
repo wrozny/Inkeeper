@@ -4,7 +4,7 @@ use crate::connection::Connection;
 use futures_util::future::join_all;
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
-    protocol::{FileAttributes, StatusCode},
+    protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode},
 };
 
 /// How many questions about links are on their way at once. Asking one by one would take a whole
@@ -17,6 +17,8 @@ pub struct Entry {
     /// Also true for a link to a folder.
     pub folder: bool,
     pub link: bool,
+    /// A device, a pipe or the like, which has no content to copy. Reading one could last forever.
+    pub special: bool,
     /// Size and time belong to the target of a link, if there is one.
     pub size: u64,
     /// Seconds since 1970.
@@ -59,7 +61,9 @@ impl Files {
             .await
             .map_err(gone)?;
         let sftp = RawSftpSession::new(channel.into_stream());
-        sftp.set_timeout(30);
+        // Counts for each request, and many wait for each other on a slow line. A dead connection is
+        // noticed much earlier, by the connection itself.
+        sftp.set_timeout(120);
         sftp.init().await?;
         Ok(Self { sftp })
     }
@@ -69,6 +73,39 @@ impl Files {
         let answer = self.sftp.realpath(".").await?;
         let home = answer.files.into_iter().next();
         Ok(home.map_or(b"/".to_vec(), |file| file.filename.into_bytes()))
+    }
+
+    pub(crate) async fn open_file(&self, path: &[u8]) -> Result<SftpHandle, Problem> {
+        let attributes = FileAttributes::empty();
+        let opened = self.sftp.open(path, OpenFlags::READ, attributes).await?;
+        Ok(opened.handle)
+    }
+
+    pub(crate) async fn close_file(&self, handle: SftpHandle) {
+        // Nothing depends on the answer after reading.
+        let _ = self.sftp.close(handle).await;
+    }
+
+    /// Reads `length` bytes, or fewer where the file ends.
+    pub(crate) async fn read(
+        &self,
+        handle: &SftpHandle,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, Problem> {
+        let mut bytes = Vec::new();
+        // The server may give less than it was asked for.
+        while bytes.len() < length {
+            let at = offset + bytes.len() as u64;
+            let left = (length - bytes.len()) as u32;
+            match self.sftp.read(handle.clone(), at, left).await {
+                Ok(part) if part.data.is_empty() => break,
+                Ok(part) => bytes.extend(part.data),
+                Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(bytes)
     }
 
     /// What is in a folder: folders first, each group by name.
@@ -117,6 +154,10 @@ fn entry(name: Vec<u8>, attributes: &FileAttributes) -> Entry {
         name,
         folder: attributes.is_dir(),
         link: attributes.is_symlink(),
+        special: attributes.permissions.is_some()
+            && !attributes.is_dir()
+            && !attributes.is_regular()
+            && !attributes.is_symlink(),
         size: attributes.size.unwrap_or(0),
         modified: attributes.mtime,
     }
