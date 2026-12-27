@@ -184,11 +184,11 @@ async fn download_folder(
 
 /// Copies the content of one file. Its size is only a hint: the file may be growing, and those the
 /// system makes up in `/proc` claim to be empty.
-async fn copy(
+pub(crate) async fn copy(
     files: &Files,
     path: &[u8],
     size: u64,
-    mut to: File,
+    mut to: impl Write,
     progress: &Progress,
 ) -> Result<(), Failure> {
     let handle = files.open_file(path).await?;

@@ -8,6 +8,7 @@ use inkeeper_core::{
     host_keys, key_files,
     remove::{Failure as NotRemoved, remove},
     servers::{self, Server, Servers},
+    stream,
     terminal::{self, Input, Size},
     transfer::{Failure as Failed, Progress, download},
     upload::{self, upload},
@@ -223,6 +224,19 @@ async fn download_files(world: &World, connection: &Connection) {
     assert!(site.path.join("deep/empty").is_dir());
     assert_eq!(std::fs::read(site.path.join("nothing")).unwrap(), b"");
     assert!(!site.path.join("locked.txt").exists());
+
+    // The same for a program that stores the files itself.
+    let entry = list.iter().find(|entry| entry.name == b"site").unwrap();
+    let items = stream::items(&files, b"/home/ubuntu/site", entry)
+        .await
+        .unwrap();
+    assert!(items[0].folder && items[0].place == ["site"]);
+    let place = ["site", "deep", "big.bin"];
+    let big = items.iter().find(|item| item.place == place).unwrap();
+    let mut read = Vec::new();
+    stream::read(&files, big, &mut read).await.unwrap();
+    assert!(read == content, "content differs");
+    assert!(!items.iter().any(|item| item.path.ends_with(b"around")));
 
     let before = std::fs::read_dir(&here).unwrap().count();
     let denied = Failed::Server(Problem::Denied);

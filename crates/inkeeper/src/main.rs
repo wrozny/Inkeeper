@@ -1,6 +1,9 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod drag_in;
+#[cfg(windows)]
+mod drag_out;
 mod language;
 mod link;
 mod screen;
@@ -56,6 +59,7 @@ fn connect(app: &App) {
         }
     });
 
+    drag_in::listen(app);
     let actions = app.global::<Actions>();
     actions.on_may_quit(|| with_shell(|s| s.may_quit()));
     actions.on_choose_language(|place| with_shell(|s| s.choose_language(place as usize)));
@@ -86,6 +90,27 @@ fn connect(app: &App) {
     actions.on_remove_file(|id| with_shell(|s| s.remove_file(id as u32)));
     actions.on_extract_file(|id| with_shell(|s| s.extract_file(id as u32)));
     actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
+    #[cfg(windows)]
+    actions.on_drag_file({
+        let app = app.as_weak();
+        move |id| {
+            with_shell(|s| s.drag_file(id as u32));
+            // From now on the mouse belongs to Windows, so nobody else tells that the button is up.
+            // Outside of everything, because it is no click.
+            let app = app.clone();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(app) = app.upgrade() {
+                    let window = app.window();
+                    let position = slint::LogicalPosition::new(-100., -100.);
+                    window.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                        position,
+                        button: slint::platform::PointerEventButton::Left,
+                    });
+                    window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+                }
+            });
+        }
+    });
     actions.on_cancel_work(|| with_shell(Shell::cancel_work));
 
     actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));

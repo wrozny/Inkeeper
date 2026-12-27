@@ -11,6 +11,7 @@ pub mod key_files;
 pub mod remove;
 pub mod servers;
 pub mod settings;
+pub mod stream;
 pub mod terminal;
 pub mod transfer;
 pub mod upload;

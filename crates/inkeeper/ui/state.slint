@@ -149,6 +149,8 @@ export global Actions {
     callback extract-file(int);
     // Opens the file dialog of Windows, for files or for folders.
     callback pick-uploads(int, bool);
+    // The pointer leaves with a file, perhaps for a folder of this computer.
+    callback drag-file(int);
     // Stops the job that runs; the next one starts.
     callback cancel-work();
     callback pick-downloads();

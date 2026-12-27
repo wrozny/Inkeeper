@@ -58,6 +58,44 @@ impl Shell {
         self.next_job();
     }
 
+    /// Files of Windows are above the window. They go into the folder that is below them, or else
+    /// into the chosen one. The tree shows which one it is.
+    pub fn drag_over(&mut self, id: u32) {
+        let id = match id {
+            0 => self.tree.selected().map_or(0, |about| about.id),
+            id => id,
+        };
+        let connected = self.connection.is_some() && self.files.is_some();
+        let folder = self.tree.folder_of(id).filter(|_| connected);
+        self.state(|state| state.set_drop_target(folder.unwrap_or(0) as i32));
+    }
+
+    pub fn drag_ended(&mut self) {
+        self.state(|state| state.set_drop_target(0));
+    }
+
+    pub fn drop_files(&mut self, from: Vec<PathBuf>) {
+        let mut folder = 0;
+        self.state(|state| folder = state.get_drop_target());
+        self.drag_ended();
+        if folder != 0 {
+            self.upload_files(folder as u32, from);
+        }
+    }
+
+    /// Offers a file or a folder to the other windows.
+    #[cfg(windows)]
+    pub fn drag_file(&mut self, id: u32) {
+        if let (Some(connection), Some((path, entry))) = (&self.connection, self.tree.file(id)) {
+            crate::drag_out::start(crate::drag_out::Source {
+                runtime: self.link.handle(),
+                connection: connection.clone(),
+                path,
+                entry,
+            });
+        }
+    }
+
     /// Lets the user choose what to upload, for those who do not drag it here.
     pub fn pick_uploads(&mut self, id: u32, folders: bool) {
         let Some(app) = self.app.upgrade() else {

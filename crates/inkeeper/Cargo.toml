@@ -17,13 +17,33 @@ rfd = "0.18"
 # Already part of Slint, which uses it for the same purpose.
 sys-locale = "0.3"
 # Only the software renderer: it needs no GPU context, which keeps memory use low.
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 alacritty_terminal = { version = "0.26.0", default-features = false }
 
 # Inkeeper is made for Windows. This is for working on it and testing it elsewhere.
 [target.'cfg(not(windows))'.dependencies]
 slint = { version = "1.19", default-features = false, features = ["backend-winit-x11"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
 
 [features]
 # Lets the tests drive the window. Never part of a release.

@@ -61,6 +61,11 @@ impl Link {
         }
     }
 
+    #[cfg(windows)]
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
     /// Starts to connect, instead of whatever was going on.
     pub fn connect(&mut self, server: Server, passphrase: Option<String>) {
         self.stop();
