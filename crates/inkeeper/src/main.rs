@@ -113,9 +113,16 @@ fn connect(app: &App) {
     });
     actions.on_cancel_work(|| with_shell(Shell::cancel_work));
 
+    actions.on_look_for_agents(|| with_shell(|s| s.look_for_agents()));
+    actions.on_choose_access(|id, place| with_shell(|s| s.choose_access(id as u32, place)));
+
     actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));
     actions.on_save_file(|text, anyway, admin, password| {
-        with_shell(|s| s.save_file(text.into(), anyway, admin, password.into()))
+        with_shell(|s| {
+            // The question what to do with the text may have been closed without an answer.
+            s.stay();
+            s.save_file(text.into(), anyway, admin, password.into())
+        })
     });
     actions.on_save_and_go_on(|text| with_shell(|s| s.save_and_go_on(text.into())));
     actions.on_drop_and_go_on(|| with_shell(Shell::drop_and_go_on));

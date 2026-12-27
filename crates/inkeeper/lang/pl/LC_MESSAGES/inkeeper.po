@@ -551,3 +551,48 @@ msgstr "{} jest chroniony hasłem. Rozpakuj go w terminalu."
 
 msgid "“{}” has changes that are not on the server yet."
 msgstr "„{}” ma zmiany, których nie ma jeszcze na serwerze."
+
+msgid "Agents (MCP)"
+msgstr "Agenci (MCP)"
+
+msgid "Connected agents"
+msgstr "Połączeni agenci"
+
+msgid "Copied"
+msgstr "Skopiowano"
+
+msgid "Copy instruction"
+msgstr "Kopiuj instrukcję"
+
+msgid "Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run the command below. Any other MCP client starts the same program over stdio, without arguments."
+msgstr "Podłącz się do serwera MCP aplikacji Inkeeper, żeby pracować na moich serwerach. W Claude Code uruchom polecenie poniżej. Każdy inny klient MCP uruchamia ten sam program przez stdio, bez argumentów."
+
+msgid "Then start a new conversation and call list_servers."
+msgstr "Potem zacznij nową rozmowę i wywołaj list_servers."
+
+msgid "None right now. Give your agent the instruction, and it connects by itself."
+msgstr "Teraz żaden. Daj agentowi instrukcję, a sam się połączy."
+
+msgid "last on {}"
+msgstr "ostatnio na {}"
+
+msgid "What agents may do"
+msgstr "Co wolno agentom"
+
+msgid "Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well."
+msgstr "Odczyt obejmuje każdy plik, który może czytać Twój użytkownik, także z hasłami. Wszystko oznacza też zmienianie i usuwanie plików oraz uruchamianie poleceń."
+
+msgid "Agents on {}"
+msgstr "Agenci na {}"
+
+msgid "Nothing"
+msgstr "Nic"
+
+msgid "Only read"
+msgstr "Tylko odczyt"
+
+msgid "Everything"
+msgstr "Wszystko"
+
+msgid "There is no server yet."
+msgstr "Nie ma jeszcze żadnego serwera."

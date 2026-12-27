@@ -1,4 +1,5 @@
 /target
+/dist
 __pycache__/
 # Local settings of Claude Code and its worktrees; shared skills are committed.
 /.claude/settings.local.json

@@ -1,0 +1,13 @@
+[package]
+name = "inkeeper-mcp"
+description = "Lets coding agents work on the servers of Inkeeper, over MCP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+inkeeper-core.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

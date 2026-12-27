@@ -1,5 +1,6 @@
 //! Servers, SSH connections and settings of Inkeeper, without any interface.
 
+pub mod agents;
 pub mod command;
 pub mod connection;
 pub mod edit;

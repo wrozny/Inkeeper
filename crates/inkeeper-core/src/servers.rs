@@ -4,6 +4,30 @@ use crate::home::{self, Loaded};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 
+/// What agents may do on a server. Only the user can change it, in the settings of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Access {
+    #[default]
+    None,
+    /// Look at files and download them.
+    Read,
+    /// Everything the user of the server may do.
+    Full,
+}
+
+impl<'a> Deserialize<'a> for Access {
+    /// What this version does not know is no permission.
+    fn deserialize<D: serde::Deserializer<'a>>(from: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(from)?;
+        Ok(match value.as_str() {
+            Some("read") => Self::Read,
+            Some("full") => Self::Full,
+            _ => Self::None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Server {
     pub id: u32,
@@ -12,6 +36,8 @@ pub struct Server {
     pub port: u16,
     pub user: String,
     pub key: PathBuf,
+    #[serde(default)]
+    pub agents: Access,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
@@ -35,6 +61,15 @@ pub fn load() -> io::Result<Loaded<Servers>> {
     home::load(&path())
 }
 
+/// Only looks, for agents: an unreadable file is left to the window, which tells the user.
+pub fn peek() -> io::Result<Servers> {
+    match std::fs::read(path()) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Servers::default()),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn save(servers: &Servers) -> io::Result<()> {
     home::save(&path(), servers)
 }
@@ -53,6 +88,7 @@ impl Servers {
     pub fn put(&mut self, mut server: Server) -> u32 {
         if let Some(old) = self.servers.iter_mut().find(|old| old.id == server.id) {
             server.other = std::mem::take(&mut old.other);
+            server.agents = old.agents;
             *old = server;
             return old.id;
         }

@@ -2,13 +2,40 @@
 
 Minimalistic app for controlling your servers via SSH. Native Rust with [Slint](https://slint.dev), no browser inside.
 
-**Status:** early. The app connects to your servers, keeps the connection and switches between them. Files, editor, terminal and MCP follow.
+**Status:** early, but complete: files, a text editor, terminals and access for coding agents.
 
 - **Your keys stay where they are.** Inkeeper stores only the path of a private key, and never its passphrase.
 - **It knows your servers.** The first connection shows the fingerprint of the server. If another one answers later, Inkeeper stops and warns you.
 - **It reconnects by itself**, at the start and after the network was gone.
+- **Files like on your own computer.** Browse, download, delete and unpack, and drag files between Windows and the server.
+- **An editor and terminals in the same window.** The editor notices when somebody else has changed the file, and saves system files through `sudo`.
+- **Agents only where you allow it.** Per server you choose between nothing, only reading and everything.
 
 Settings and servers are in `%USERPROFILE%\.inkeeper`.
+
+## Install
+
+`scripts\build.ps1` creates `dist\inkeeper-<version>-setup.exe`. It installs for the current user, without the rights of an administrator, and also updates. You need [Rust](https://rustup.rs) with the MSVC build tools and [NSIS](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+## Connect an agent
+
+In the settings under *Agents (MCP)* choose what agents may do on each server. Then copy the instruction and give it to your agent. For Claude Code it contains this command:
+
+```powershell
+claude mcp add --scope user inkeeper -- "$env:LOCALAPPDATA\Programs\Inkeeper\inkeeper-mcp.exe"
+```
+
+Agents work also while the window is closed. Two things stay with you: a server has to be connected once in the window, where you confirm its key, and a key with a passphrase has to be in the SSH agent of Windows (`ssh-add`).
+
+| Permission | Tools |
+| --- | --- |
+| Always | `list_servers` |
+| Only read | `list_files`, `read_file`, `download` |
+| Everything | also `edit_file`, `write_file`, `upload`, `delete`, `run_command` |
 
 ## Run
 
@@ -25,7 +52,8 @@ The first build takes several minutes. `cargo build --release` creates `target\r
 | Place | Content |
 | --- | --- |
 | `crates/inkeeper-core` | Connections, servers, host keys and settings, without any interface |
-| `crates/inkeeper` | The window: interface (`ui/*.slint`), logic (`src/shell.rs`), translations (`lang`) |
+| `crates/inkeeper` | The window: interface (`ui/*.slint`), logic (`src/shell`), translations (`lang`) |
+| `crates/inkeeper-mcp` | The MCP server for agents |
 | `crates/test-server` | A small SSH server for the tests |
 | `tests/e2e` | Scenarios that drive the real window |
 

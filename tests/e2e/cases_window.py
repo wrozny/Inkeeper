@@ -8,8 +8,8 @@ import zipfile
 from harness import case, free_port
 
 
-def open_settings(window):
-    window.click("Inkeeper")
+def open_settings(window, server="Inkeeper"):
+    window.click(server)
     window.click("Settings…")
     return window.inside("Settings")
 
@@ -69,8 +69,8 @@ def window_settings_by_keyboard(env):
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.shows("Settings", "Groupbox")
-    # Close, the two tabs, then the language.
-    for _ in range(4):
+    # Close, the three tabs, then the language.
+    for _ in range(5):
         window.key(window.TAB)
     window.key(window.RETURN)
     window.shows("Polski", "Button")

@@ -7,8 +7,8 @@ mod terminals;
 pub use editor::find;
 
 use crate::{
-    App, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem, ServerDraft,
-    ServerRow, State, ToastKind, language,
+    AgentInfo, App, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem,
+    ServerDraft, ServerRow, State, ToastKind, language,
     link::{Event, Link},
     toasts::Toasts,
     tree::{self, Tree, Wanted},
@@ -17,14 +17,16 @@ use crate::{
 };
 use editor::Next;
 use inkeeper_core::{
-    PublicKey,
+    PublicKey, agents,
     connection::{Connection, Failure},
     files::{Files, Problem as FilesProblem},
     host_keys, key_files,
-    servers::{self, Server, Servers},
+    servers::{self, Access, Server, Servers},
     settings::{self, Settings},
 };
-use slint::{ComponentHandle, Global, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use slint::{
+    ComponentHandle, Global, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -97,6 +99,15 @@ impl Shell {
         };
         let names = language::LANGUAGES.map(|(_, name)| SharedString::from(name));
         State::get(app).set_languages(ModelRc::from(names));
+        // The MCP server is installed next to the window.
+        let program = std::env::current_exe().unwrap_or_default();
+        let program =
+            program.with_file_name(format!("inkeeper-mcp{}", std::env::consts::EXE_SUFFIX));
+        let command = format!(
+            "claude mcp add --scope user inkeeper -- \"{}\"",
+            program.display()
+        );
+        State::get(app).set_agent_command(command.into());
         let mut shell = Self {
             app: app.as_weak(),
             toasts,
@@ -383,6 +394,41 @@ impl Shell {
             }
         }
         self.show_servers();
+    }
+
+    // Agents
+
+    pub fn choose_access(&mut self, id: u32, place: i32) {
+        let access = match place {
+            1 => Access::Read,
+            2 => Access::Full,
+            _ => Access::None,
+        };
+        let servers = &mut self.servers.servers;
+        let Some(at) = servers.iter().position(|server| server.id == id) else {
+            return;
+        };
+        servers[at].agents = access;
+        let row = row(&servers[at]);
+        // In place: a new list would take away the control whose menu is just being used.
+        self.state(|state| state.get_servers().set_row_data(at, row));
+        self.save_servers();
+    }
+
+    pub fn look_for_agents(&self) {
+        let agents: Vec<AgentInfo> = (agents::present().into_iter())
+            .map(|agent| AgentInfo {
+                name: agent.name.into(),
+                server: (self.servers.get(agent.server))
+                    .map(|server| row(server).name)
+                    .unwrap_or_default(),
+            })
+            .collect();
+        self.state(|state| {
+            if !state.get_agents().iter().eq(agents.iter().cloned()) {
+                state.set_agents(ModelRc::from(Rc::new(VecModel::from(agents))));
+            }
+        });
     }
 
     fn save_servers(&mut self) {
@@ -712,6 +758,7 @@ fn row(server: &Server) -> ServerRow {
         id: server.id as i32,
         name: (&server.name).into(),
         address: format!("{}@{}{port}", server.user, server.host).into(),
+        agents: server.agents as i32,
     }
 }
 
