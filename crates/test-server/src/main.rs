@@ -74,6 +74,7 @@ impl server::Handler for TestServer {
             root,
             delay: self.delay,
             open: HashMap::new(),
+            reading: HashMap::new(),
         };
         russh_sftp::server::run(channel.into_stream(), files).await;
         Ok(())

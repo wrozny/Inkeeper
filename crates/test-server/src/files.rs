@@ -6,14 +6,15 @@
 
 use russh_sftp::{
     protocol::{
-        Attrs, File, FileAttributes, FileMode, Handle, Name, SftpHandle, SftpString, Status,
-        StatusCode, Version,
+        Attrs, Data, File, FileAttributes, FileMode, Handle, Name, OpenFlags, SftpHandle,
+        SftpString, Status, StatusCode, Version,
     },
     server::Handler,
 };
 use std::{
     collections::HashMap,
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -27,6 +28,7 @@ pub struct Files {
     /// Plays a slow line.
     pub delay: Duration,
     pub open: HashMap<Vec<u8>, Vec<File>>,
+    pub reading: HashMap<Vec<u8>, fs::File>,
 }
 
 enum Found {
@@ -76,6 +78,13 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 }
 
 impl Files {
+    async fn wait(&self) {
+        // On Windows even no time at all would be some milliseconds.
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+    }
+
     /// Follows the path and all links in it.
     fn find(&self, path: &[u8], hops: u8) -> Result<Found, StatusCode> {
         let mut at = Found::Folder(self.root.clone());
@@ -220,7 +229,7 @@ impl Handler for Files {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
-        tokio::time::sleep(self.delay).await;
+        self.wait().await;
         let left = self
             .open
             .get_mut(handle.as_bytes())
@@ -235,6 +244,60 @@ impl Handler for Files {
 
     async fn close(&mut self, _: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
         self.open.remove(handle.as_bytes());
+        self.reading.remove(handle.as_bytes());
         Err(StatusCode::Ok)
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        let Found::File(path) = self.find(path.as_bytes(), 8)? else {
+            return Err(StatusCode::Failure);
+        };
+        let locked = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("locked"));
+        if locked {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let file = fs::File::open(path).map_err(|_| StatusCode::NoSuchFile)?;
+        let handle = id.to_string().into_bytes();
+        self.reading.insert(handle.clone(), file);
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        length: u32,
+    ) -> Result<Data, StatusCode> {
+        self.wait().await;
+        let file = self
+            .reading
+            .get_mut(handle.as_bytes())
+            .ok_or(StatusCode::Failure)?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|_| StatusCode::Failure)?;
+        // Now and then less than was asked for, as a server may do.
+        let length = if offset / 32768 % 7 == 3 && length > 1 {
+            length / 2
+        } else {
+            length
+        };
+        let mut data = Vec::new();
+        let read = file.take(length.into()).read_to_end(&mut data);
+        match read.map_err(|_| StatusCode::Failure)? {
+            0 => Err(StatusCode::Eof),
+            _ => Ok(Data { id, data }),
+        }
     }
 }

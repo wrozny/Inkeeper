@@ -1,6 +1,7 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod downloads;
 mod language;
 mod link;
 mod shell;
@@ -66,8 +67,12 @@ fn connect(app: &App) {
             s.select_file(id as u32);
         })
     });
+    actions.on_select_row(|| with_shell(|s| s.select_row()));
     actions.on_toggle_folder(|id| with_shell(|s| s.toggle_folder(id as u32)));
     actions.on_move_in_files(|key, page| with_shell(|s| s.move_in_files(key, page as usize)));
     actions.on_search_files(|text| with_shell(|s| s.search_files(&text)));
+    actions.on_download_file(|id| with_shell(|s| s.download_file(id as u32)));
+    actions.on_cancel_download(|| with_shell(Shell::cancel_download));
+    actions.on_pick_downloads(|| with_shell(Shell::pick_downloads));
     actions.on_refresh_files(|| with_shell(Shell::refresh_files));
 }

@@ -176,6 +176,8 @@ impl Inner {
             depth: node.depth,
             open: node.open,
             link: entry.link,
+            // The whole server is no download, and a device has no content.
+            can_download: !entry.special && entry.name != b"/",
             hidden: entry.name.starts_with(b".") && node.parent != 0,
         }
     }
@@ -199,6 +201,7 @@ impl Tree {
                     name,
                     folder: true,
                     link: false,
+                    special: false,
                     size: 0,
                     modified: None,
                 };
@@ -403,6 +406,13 @@ impl Tree {
         })
     }
 
+    /// Where a file is on the server, and what is known about it.
+    pub fn file(&self, id: u32) -> Option<(Vec<u8>, Entry)> {
+        let inner = self.inner.borrow();
+        let entry = inner.nodes.get(&id)?.entry.clone();
+        Some((inner.path(id), entry))
+    }
+
     /// The file a key leads to, and whether its folder has to be opened or closed instead.
     pub fn target(&self, key: FileMove, page: usize) -> Option<(u32, bool)> {
         let inner = self.inner.borrow();
@@ -483,6 +493,7 @@ mod tests {
             name: name.into(),
             folder,
             link: false,
+            special: false,
             size: 1,
             modified: None,
         }

@@ -7,5 +7,6 @@ pub mod host_keys;
 pub mod key_files;
 pub mod servers;
 pub mod settings;
+pub mod transfer;
 
 pub use russh::keys::PublicKey;

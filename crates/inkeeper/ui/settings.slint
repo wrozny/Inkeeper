@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Label, Icon, Pressable } from "controls.slint";
+import { Label, Muted, Icon, Pressable, TextButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { State, Actions } from "state.slint";
@@ -59,6 +59,22 @@ component Appearance inherits VerticalLayout {
     }
 }
 
+component Downloads inherits VerticalLayout {
+    alignment: start;
+    spacing: 12px;
+    Setting {
+        label: @tr("Folder for downloads");
+        TextButton {
+            label: @tr("Change…");
+            clicked => { Actions.pick-downloads(); }
+        }
+    }
+    Muted {
+        text: State.downloads-folder;
+        wrap: char-wrap;
+    }
+}
+
 // Tabs on the left, the settings of the selected one on the right.
 export component SettingsDialog inherits Dialog {
     title: @tr("Settings");
@@ -80,11 +96,18 @@ export component SettingsDialog inherits Dialog {
                 selected: root.tab == 0;
                 clicked => { root.tab = 0; }
             }
+            Tab {
+                label: @tr("Downloads");
+                icon: @image-url("icons/download.svg");
+                selected: root.tab == 1;
+                clicked => { root.tab = 1; }
+            }
         }
         Rectangle {
             width: 1px;
             background: Theme.border;
         }
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
+        if root.tab == 1: Downloads { horizontal-stretch: 1; }
     }
 }

@@ -60,6 +60,10 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn is_over(&self) -> bool {
+        self.closed.has_changed().is_err()
+    }
+
     /// Waits until the connection is gone, whoever ended it.
     pub async fn ended(&self) {
         while self.closed.clone().changed().await.is_ok() {}

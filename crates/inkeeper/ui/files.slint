@@ -1,12 +1,15 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Heading, Icon, IconButton, Label, Muted, Prose, TextButton } from "controls.slint";
+import { Menu, MenuItem } from "menu.slint";
 import { State, Actions, FileKind, FileMove, FileRow } from "state.slint";
 
 component FileLine inherits Rectangle {
     in property <FileRow> file;
     in property <bool> has-focus;
     callback chosen();
+    // Where in the window the menu belongs.
+    callback menu-requested(length, length);
     property <bool> selected: root.file.id != 0 && root.file.id == State.file.id;
     property <bool> folder: root.file.kind == FileKind.folder;
     property <bool> note: root.file.id == 0;
@@ -36,6 +39,8 @@ component FileLine inherits Rectangle {
             // At once, not after the button is up. The right button chooses as well.
             if event.kind == PointerEventKind.down {
                 root.chosen();
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         clicked => {
@@ -98,9 +103,67 @@ component FileLine inherits Rectangle {
     }
 }
 
+// What is on its way to this computer, below the tree.
+component DownloadStrip inherits Rectangle {
+    property <string> progress: !State.download.running ? @tr("Waiting for the connection")
+        : State.download.percent < 0 ? @tr("Starting…")
+        : @tr("{}%", State.download.percent);
+    height: 58px;
+    accessible-role: progress-indicator;
+    accessible-label: @tr("Downloading {}", State.download.name);
+    accessible-value: root.progress;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            horizontal-stretch: 1;
+            Label {
+                text: State.download.name;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Rectangle {
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.selected;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * max(0, State.download.percent) / 100;
+                    border-radius: 1.5px;
+                    background: Theme.info;
+                }
+            }
+            Muted {
+                text: State.download.waiting > 0 ? @tr("{0}, {1} more waiting", root.progress, State.download.waiting) : root.progress;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Cancel download");
+                icon: @image-url("icons/close.svg");
+                clicked => { Actions.cancel-download(); }
+            }
+        }
+    }
+}
+
 // The files of the server, on the left. The rest of the window belongs to what is opened from here.
 export component FilesPane inherits Rectangle {
     background: Theme.panel;
+    property <int> menu-row;
+    property <length> menu-x;
+    property <length> menu-y;
 
     function reveal(row: int) {
         if row >= 0 {
@@ -111,6 +174,28 @@ export component FilesPane inherits Rectangle {
             }
         }
     }
+    property <int> menu-file;
+    function open-menu(file: FileRow, x: length, y: length) {
+        // Nothing to offer means no menu.
+        if file.can-download {
+            root.menu-file = file.id;
+            root.menu-x = x - root.absolute-position.x;
+            root.menu-y = y - root.absolute-position.y;
+            menu.show();
+        }
+    }
+    menu := Menu {
+        x: root.menu-x;
+        y: root.menu-y;
+        rows: 1;
+        MenuItem {
+            index: 0;
+            label: @tr("Download");
+            icon: @image-url("icons/download.svg");
+            chosen => { Actions.download-file(root.menu-file); }
+        }
+    }
+
     function move(direction: FileMove) {
         root.reveal(Actions.move-in-files(direction, max(1, floor(list.visible-height / Theme.row) - 1)));
     }
@@ -179,7 +264,15 @@ export component FilesPane inherits Rectangle {
                 if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
                     return reject;
                 }
-                if event.text == Key.UpArrow {
+                if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                    // The menu of the chosen file, which first has to be in sight.
+                    root.menu-row = Actions.select-row();
+                    if root.menu-row >= 0 {
+                        root.reveal(root.menu-row);
+                        root.open-menu(State.files[root.menu-row], list.absolute-position.x + 60px,
+                            list.absolute-position.y + list.content-y + (root.menu-row + 1) * Theme.row);
+                    }
+                } else if event.text == Key.UpArrow {
                     root.move(FileMove.up);
                 } else if event.text == Key.DownArrow {
                     root.move(FileMove.down);
@@ -216,9 +309,11 @@ export component FilesPane inherits Rectangle {
                         keys.focus();
                         Actions.select-file(file.id);
                     }
+                    menu-requested(x, y) => { root.open-menu(file, x, y); }
                 }
             }
         }
+        if State.download.name != "": DownloadStrip { }
     }
 }
 

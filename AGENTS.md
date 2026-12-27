@@ -49,9 +49,9 @@ The reasons behind these parts are in `DESIGN.md` and `docs/ui.md` of Shive.
 
 | Place | Content |
 | --- | --- |
-| `crates/inkeeper-core` | Everything without an interface, because the MCP server will use it too: `connection.rs`, `files.rs` (SFTP), `host_keys.rs`, `servers.rs`, `settings.rs` |
+| `crates/inkeeper-core` | Everything without an interface, because the MCP server will use it too: `connection.rs`, `files.rs` (SFTP), `transfer.rs` (copying), `host_keys.rs`, `servers.rs`, `settings.rs` |
 | `crates/inkeeper/ui` | The interface. `state.slint` is the boundary to Rust: `State` flows in, `Actions` flow out |
-| `crates/inkeeper/src` | `shell.rs` decides what the window shows, `link.rs` runs the connection in the background, `tree.rs` is the model of the file tree |
+| `crates/inkeeper/src` | `shell.rs` decides what the window shows, `link.rs` runs the connection in the background, `tree.rs` is the model of the file tree, `downloads.rs` the queue of downloads |
 | `crates/test-server`, `tests/e2e` | A local SSH server with files (names with a special meaning: `crates/test-server/src/files.rs`) and scenarios that drive the real window |
 
 ## Safety
