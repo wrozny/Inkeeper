@@ -1,0 +1,29 @@
+//! The settings of the window.
+
+use crate::home::{self, Loaded};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, io, path::PathBuf};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// `light` or `dark`; anything else follows Windows.
+    pub theme: String,
+    /// Code of the language; empty until one is chosen, which follows Windows.
+    pub language: String,
+    /// What only a newer Inkeeper knows is kept.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
+}
+
+fn path() -> PathBuf {
+    home::folder().join("settings.json")
+}
+
+pub fn load() -> io::Result<Loaded<Settings>> {
+    home::load(&path())
+}
+
+pub fn save(settings: &Settings) -> io::Result<()> {
+    home::save(&path(), settings)
+}

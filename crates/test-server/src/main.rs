@@ -1,0 +1,107 @@
+//! `test-server <port> <host key file> <public key file of the only user> [folder] [delay in ms]`
+//!
+//! Listens on this computer only and prints `ready` once it does. The user is called `ubuntu`.
+//! The folder plays the file system, see `files.rs`.
+
+mod files;
+
+use russh::{
+    ChannelId,
+    keys::{self, PublicKey},
+    server::{self, Auth, Msg, Server as _, Session, VerifiedPublicKey},
+};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::Mutex};
+
+#[derive(Clone)]
+struct TestServer {
+    user_key: PublicKey,
+    folder: Option<PathBuf>,
+    delay: Duration,
+    channels: Arc<Mutex<HashMap<ChannelId, russh::Channel<Msg>>>>,
+}
+
+impl server::Server for TestServer {
+    type Handler = Self;
+
+    fn new_client(&mut self, _: Option<SocketAddr>) -> Self {
+        Self {
+            channels: Arc::default(),
+            ..self.clone()
+        }
+    }
+}
+
+impl server::Handler for TestServer {
+    type Error = russh::Error;
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let welcome = user == "ubuntu" && key.public_key.key_data() == self.user_key.key_data();
+        Ok(if welcome {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: russh::Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.lock().await.insert(channel.id(), channel);
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let channel = self.channels.lock().await.remove(&id);
+        let (Some(channel), Some(root), "sftp") = (channel, self.folder.clone(), name) else {
+            return session.channel_failure(id);
+        };
+        session.channel_success(id)?;
+        let files = files::Files {
+            root,
+            delay: self.delay,
+            open: HashMap::new(),
+        };
+        russh_sftp::server::run(channel.into_stream(), files).await;
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let [port, host_key, user_key, more @ ..] = arguments.as_slice() else {
+        panic!("expected port, host key and user key")
+    };
+    let mut config = server::Config::default();
+    config.keys = vec![keys::load_secret_key(host_key, None).expect("host key")];
+    config.auth_rejection_time = Duration::from_millis(100);
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    let mut server = TestServer {
+        user_key: keys::load_public_key(user_key).expect("user key"),
+        folder: more.first().map(PathBuf::from),
+        delay: Duration::from_millis(more.get(1).map_or(0, |ms| ms.parse().expect("delay"))),
+        channels: Arc::default(),
+    };
+    let socket = TcpListener::bind(("127.0.0.1", port.parse().expect("port")))
+        .await
+        .expect("free port");
+    println!("ready");
+    server
+        .run_on_socket(Arc::new(config), &socket)
+        .await
+        .expect("server");
+}

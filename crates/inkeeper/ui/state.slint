@@ -1,0 +1,95 @@
+// The boundary between the interface and Rust: `State` flows in, `Actions` flow out.
+
+export enum ToastKind {
+    settings-not-saved, settings-set-aside, settings-locked,
+    servers-not-saved, servers-set-aside, servers-locked,
+}
+export struct ToastRow { id: int, kind: ToastKind, detail: string }
+
+export struct ServerRow { id: int, name: string, address: string }
+// What the form edits. The id is 0 for a new server.
+export struct ServerDraft { id: int, name: string, host: string, port: string, user: string, key: string }
+// A file chosen in the file dialog of Windows. The count makes the same file count again.
+export struct PickedFile { count: int, path: string }
+// The first thing in the form that is missing or wrong.
+export enum FormProblem { none, host-missing, port-invalid, user-missing, key-missing, key-not-found, key-is-folder }
+
+// `off` is what the user wanted; `waiting` tries again by itself, `stopped` needs the user.
+export enum Link { off, connecting, connected, waiting, stopped }
+export enum Problem {
+    none, lost, host-not-found, no-answer, refused, key-file-missing, key-file-unusable,
+    passphrase-needed, passphrase-wrong, login-rejected, host-key-unknown, host-key-changed, other,
+}
+
+// The last five say why there is nothing in an open folder.
+export enum FileKind { folder, file, loading, empty, denied, missing, failed }
+// The detail is the size of a file or the reason of a failure.
+export struct FileRow {
+    id: int, kind: FileKind, name: string, detail: string, depth: int, open: bool, link: bool, hidden: bool,
+}
+export struct FileInfo { id: int, name: string, path: string, size: string, modified: string }
+export enum FileMove { up, down, page-up, page-down, first, last, into, out }
+
+export global State {
+    in property <[string]> languages;
+    // The place in that list, -1 when only a newer Inkeeper knows the language.
+    in property <int> language;
+    // 0 follows Windows, 1 is light, 2 is dark.
+    in property <int> theme;
+    in property <[ToastRow]> toasts;
+
+    in property <[ServerRow]> servers;
+    // The current one. Its id is 0 as long as there are no servers.
+    in property <ServerRow> server;
+    in property <Link> link;
+    // Stays while the app tries again, so that the text does not flicker.
+    in property <Problem> problem;
+    // What belongs to the problem: a path, a port, a fingerprint or a message of the system.
+    in property <string> problem-detail;
+    // Seconds until the next attempt.
+    in property <int> retry-in;
+
+    in property <ServerDraft> draft;
+    in property <FormProblem> form-problem;
+    // Private keys on this computer.
+    in property <[string]> key-files;
+    in property <PickedFile> picked-key;
+
+    // The tree stays while a lost connection comes back.
+    in property <bool> has-files;
+    in property <[FileRow]> files;
+    in property <bool> files-busy;
+    // Why the server shows no files at all.
+    in property <string> files-problem;
+    in property <FileInfo> file;
+}
+
+export global Actions {
+    callback choose-language(int);
+    callback choose-theme(int);
+    // The button of a message, such as trying again.
+    callback toast-action(int);
+    callback dismiss-toast(int);
+
+    // Shows a server and connects to it.
+    callback open-server(int);
+    // Fills `State.draft`, with 0 for a new server.
+    callback edit-server(int);
+    // Saves the form and connects. False when something in it is wrong.
+    callback save-server(ServerDraft) -> bool;
+    callback remove-server(int);
+    // Opens the file dialog of Windows, which answers with `State.picked-key`.
+    callback pick-key(string);
+    callback connect();
+    callback disconnect();
+    callback use-passphrase(string);
+    // Accepts the key the server has shown.
+    callback trust-server();
+
+    callback select-file(int);
+    callback toggle-folder(int);
+    // Both return the row that has to be in sight, -1 for none. The page is a number of rows.
+    callback move-in-files(FileMove, int) -> int;
+    callback search-files(string) -> int;
+    callback refresh-files();
+}

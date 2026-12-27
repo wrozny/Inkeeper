@@ -1,0 +1,268 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Heading, Icon, IconButton, Label, Muted, Prose, TextButton } from "controls.slint";
+import { State, Actions, FileKind, FileMove, FileRow } from "state.slint";
+
+component FileLine inherits Rectangle {
+    in property <FileRow> file;
+    in property <bool> has-focus;
+    callback chosen();
+    property <bool> selected: root.file.id != 0 && root.file.id == State.file.id;
+    property <bool> folder: root.file.kind == FileKind.folder;
+    property <bool> note: root.file.id == 0;
+    property <string> text: root.file.kind == FileKind.loading ? @tr("Loading…")
+        : root.file.kind == FileKind.empty ? @tr("Empty")
+        : root.file.kind == FileKind.denied ? @tr("No permission to open this folder")
+        : root.file.kind == FileKind.missing ? @tr("This folder is gone")
+        : root.file.kind == FileKind.failed ? @tr("Could not be read: {}", root.file.detail)
+        : root.file.name;
+
+    height: Theme.row;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.text;
+    accessible-description: root.note ? "" : root.file.detail;
+    accessible-expandable: root.folder;
+    accessible-expanded: root.file.open;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.chosen();
+        if root.folder {
+            Actions.toggle-folder(root.file.id);
+        }
+    }
+
+    if !root.note: touch := TouchArea {
+        pointer-event(event) => {
+            // At once, not after the button is up. The right button chooses as well.
+            if event.kind == PointerEventKind.down {
+                root.chosen();
+            }
+        }
+        clicked => {
+            if root.folder {
+                Actions.toggle-folder(root.file.id);
+            }
+        }
+        Rectangle {
+            x: 6px;
+            width: parent.width - 12px;
+            border-radius: 6px;
+            background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+            border-width: root.selected && root.has-focus ? 2px : 0px;
+            border-color: Theme.text;
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px + root.file.depth * 14px;
+        // Room for the scroll bar.
+        padding-right: 18px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                visible: root.folder;
+                source: root.file.open ? @image-url("icons/chevron.svg") : @image-url("icons/chevron-right.svg");
+            }
+        }
+        if !root.note: VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.folder ? @image-url("icons/folder.svg") : @image-url("icons/file.svg");
+                if root.file.link: Rectangle {
+                    x: 7px;
+                    y: 7px;
+                    width: 11px;
+                    height: 11px;
+                    border-radius: 3px;
+                    background: Theme.panel;
+                    Icon {
+                        width: 11px;
+                        height: 11px;
+                        source: @image-url("icons/link.svg");
+                        colorize: Theme.text;
+                    }
+                }
+            }
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.note || root.file.hidden ? Theme.muted : Theme.text;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if !root.note && !root.folder: Muted {
+            text: root.file.detail;
+            accessible-role: none;
+        }
+    }
+}
+
+// The files of the server, on the left. The rest of the window belongs to what is opened from here.
+export component FilesPane inherits Rectangle {
+    background: Theme.panel;
+
+    function reveal(row: int) {
+        if row >= 0 {
+            if row * Theme.row + list.content-y < 0px {
+                list.content-y = -row * Theme.row;
+            } else if (row + 1) * Theme.row + list.content-y > list.visible-height {
+                list.content-y = list.visible-height - (row + 1) * Theme.row;
+            }
+        }
+    }
+    function move(direction: FileMove) {
+        root.reveal(Actions.move-in-files(direction, max(1, floor(list.visible-height / Theme.row) - 1)));
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 8px;
+            Heading { text: @tr("Files"); }
+            // Appears only when it takes a while.
+            Muted {
+                horizontal-stretch: 1;
+                text: @tr("Loading…");
+                opacity: 0;
+                accessible-role: none;
+                states [
+                    busy when State.files-busy: {
+                        opacity: 1;
+                        in { animate opacity { delay: 400ms; duration: Theme.quick; } }
+                    }
+                ]
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("Refresh (F5)");
+                    icon: @image-url("icons/refresh.svg");
+                    clicked => { Actions.refresh-files(); }
+                }
+            }
+        }
+        if State.files-problem != "": VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            alignment: start;
+            Heading {
+                text: @tr("The files of this server cannot be shown");
+                wrap: word-wrap;
+            }
+            Prose { text: State.files-problem; }
+            HorizontalLayout {
+                alignment: start;
+                TextButton {
+                    label: @tr("Try again");
+                    clicked => { Actions.refresh-files(); }
+                }
+            }
+        }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Files");
+            // What was typed within a second belongs together.
+            property <string> typed;
+            forget := Timer {
+                interval: 1s;
+                running: false;
+                triggered => {
+                    self.running = false;
+                    keys.typed = "";
+                }
+            }
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                    return reject;
+                }
+                if event.text == Key.UpArrow {
+                    root.move(FileMove.up);
+                } else if event.text == Key.DownArrow {
+                    root.move(FileMove.down);
+                } else if event.text == Key.LeftArrow {
+                    root.move(FileMove.out);
+                } else if event.text == Key.RightArrow {
+                    root.move(FileMove.into);
+                } else if event.text == Key.PageUp {
+                    root.move(FileMove.page-up);
+                } else if event.text == Key.PageDown {
+                    root.move(FileMove.page-down);
+                } else if event.text == Key.Home {
+                    root.move(FileMove.first);
+                } else if event.text == Key.End {
+                    root.move(FileMove.last);
+                } else if event.text == Key.Return || (event.text == Key.Space && self.typed == "") {
+                    Actions.toggle-folder(State.file.id);
+                } else if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
+                    || event.text == Key.F5 || event.text == Key.Shift {
+                    return reject;
+                } else {
+                    self.typed += event.text;
+                    forget.running = false;
+                    forget.running = true;
+                    root.reveal(Actions.search-files(self.typed));
+                }
+                accept
+            }
+            list := ListView {
+                for file in State.files: FileLine {
+                    file: file;
+                    has-focus: keys.has-focus;
+                    chosen => {
+                        keys.focus();
+                        Actions.select-file(file.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What is known about the chosen file, until it is opened in this place.
+export component FileDetails inherits Rectangle {
+    if State.file.id != 0: VerticalLayout {
+        width: min(440px, root.width - 48px);
+        alignment: center;
+        spacing: 14px;
+        accessible-role: groupbox;
+        accessible-label: State.file.name;
+        VerticalLayout {
+            spacing: 2px;
+            Heading {
+                text: State.file.name;
+                font-size: Theme.title;
+                overflow: elide;
+            }
+            Prose {
+                text: State.file.path;
+                wrap: char-wrap;
+                color: Theme.muted;
+                accessible-label: @tr("Path");
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 4px;
+                if State.file.size != "": Muted { text: @tr("Size"); }
+                if State.file.modified != "": Muted { text: @tr("Modified"); }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                if State.file.size != "": Label {
+                    text: State.file.size;
+                    font-size: Theme.small;
+                }
+                if State.file.modified != "": Label {
+                    text: State.file.modified;
+                    font-size: Theme.small;
+                }
+            }
+        }
+    }
+}

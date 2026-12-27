@@ -1,0 +1,329 @@
+import { Theme } from "theme.slint";
+import { Label, Muted, Heading, Icon, IconButton, TextButton, Field, Labeled, Prose } from "controls.slint";
+import { Menu, MenuItem } from "menu.slint";
+import { Dialog } from "dialog.slint";
+import { State, Actions, ServerDraft, PickedFile, FormProblem, Link, Problem } from "state.slint";
+
+// The details of a connection. Starts with `State.draft`.
+component ServerForm inherits VerticalLayout {
+    callback saved();
+    callback cancelled();
+    in property <bool> cancellable;
+
+    function save() {
+        if Actions.save-server({
+            id: State.draft.id, name: name.text, host: host.text, port: port.text, user: user.text, key: key.text
+        }) {
+            root.saved();
+        }
+    }
+
+    function fill() {
+        host.text = State.draft.host;
+        port.text = State.draft.port;
+        user.text = State.draft.user;
+        key.text = State.draft.key;
+        name.text = State.draft.name;
+        host.focus();
+    }
+
+    spacing: 14px;
+    init => { root.fill(); }
+    // The first form is there before anything is known about it.
+    property <ServerDraft> draft: State.draft;
+    changed draft => { root.fill(); }
+    property <PickedFile> picked: State.picked-key;
+    changed picked => {
+        key.text = root.picked.path;
+        key.focus();
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        Labeled {
+            horizontal-stretch: 1;
+            label: @tr("Address of the server");
+            problem: State.form-problem == FormProblem.host-missing ? @tr("Enter the IP address or name.") : "";
+            host := Field {
+                label: @tr("Address of the server");
+                placeholder: @tr("IP address or name");
+                invalid: State.form-problem == FormProblem.host-missing;
+                accepted => { root.save(); }
+            }
+        }
+        Labeled {
+            width: 90px;
+            label: @tr("Port");
+            problem: State.form-problem == FormProblem.port-invalid ? @tr("1 to 65535") : "";
+            port := Field {
+                label: @tr("Port");
+                invalid: State.form-problem == FormProblem.port-invalid;
+                accepted => { root.save(); }
+            }
+        }
+    }
+    Labeled {
+        label: @tr("User");
+        problem: State.form-problem == FormProblem.user-missing ? @tr("Enter the user on the server.") : "";
+        user := Field {
+            label: @tr("User");
+            invalid: State.form-problem == FormProblem.user-missing;
+            accepted => { root.save(); }
+        }
+    }
+    Labeled {
+        label: @tr("Private key file");
+        problem: State.form-problem == FormProblem.key-missing ? @tr("Enter the path of the key file.")
+            : State.form-problem == FormProblem.key-not-found ? @tr("There is no such file.")
+            : State.form-problem == FormProblem.key-is-folder ? @tr("This is a folder. Choose the key file inside it.") : "";
+        hint: @tr("Only the path is saved, never the key itself.");
+        key := Field {
+            label: @tr("Private key file");
+            placeholder: @tr("Path of the file");
+            invalid: State.form-problem == FormProblem.key-missing || State.form-problem == FormProblem.key-not-found
+                || State.form-problem == FormProblem.key-is-folder;
+            room-right: State.key-files.length > 0 ? 54px : 26px;
+            accepted => { root.save(); }
+            IconButton {
+                x: parent.width - self.width - 3px;
+                y: 2px;
+                label: @tr("Choose a file…");
+                icon: @image-url("icons/folder.svg");
+                clicked => { Actions.pick-key(key.text); }
+            }
+            IconButton {
+                visible: State.key-files.length > 0;
+                x: parent.width - 2 * self.width - 3px;
+                y: 2px;
+                label: @tr("Keys on this computer");
+                icon: @image-url("icons/chevron.svg");
+                selected: list.is-open;
+                clicked => { list.show(); }
+                list := Menu {
+                    // Below the field and as wide as it.
+                    x: 2 * parent.width + 3px - self.width;
+                    y: Theme.control;
+                    width: key.width;
+                    rows: State.key-files.length;
+                    for file[i] in State.key-files: MenuItem {
+                        index: i;
+                        label: file;
+                        icon: @image-url("icons/key.svg");
+                        checked: file == key.text;
+                        chosen => { key.text = file; }
+                    }
+                }
+            }
+        }
+    }
+    Labeled {
+        label: @tr("Name in Inkeeper");
+        name := Field {
+            label: @tr("Name in Inkeeper");
+            placeholder: host.text != "" ? host.text : @tr("Optional");
+            accepted => { root.save(); }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        if root.cancellable: TextButton {
+            label: @tr("Cancel");
+            clicked => { root.cancelled(); }
+        }
+        TextButton {
+            label: State.draft.id == 0 ? @tr("Connect") : @tr("Save");
+            main: true;
+            clicked => { root.save(); }
+        }
+    }
+}
+
+// The first thing anybody sees of the app.
+export component FirstServer inherits Rectangle {
+    VerticalLayout {
+        width: min(440px, root.width - 48px);
+        alignment: center;
+        spacing: 18px;
+        Heading {
+            text: @tr("Connect to your server");
+            font-size: Theme.title;
+        }
+        ServerForm { }
+    }
+}
+
+export component ServerDialog inherits Dialog {
+    title: State.draft.id == 0 ? @tr("Add server") : @tr("Edit server");
+    card-width: 480px;
+    ServerForm {
+        cancellable: true;
+        saved => { root.close(); }
+        cancelled => { root.close(); }
+    }
+}
+
+export component RemoveDialog inherits Dialog {
+    title: @tr("Remove this server?");
+    card-width: 440px;
+    Label {
+        text: @tr("Inkeeper forgets “{}”. The server itself and the key file stay as they are.", State.server.name);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Remove");
+            main: true;
+            danger: true;
+            clicked => {
+                Actions.remove-server(State.server.id);
+                root.close();
+            }
+        }
+    }
+}
+
+component PassphraseEntry inherits HorizontalLayout {
+    spacing: 8px;
+    function send() {
+        if field.text != "" {
+            Actions.use-passphrase(field.text);
+        }
+    }
+    field := Field {
+        horizontal-stretch: 1;
+        label: @tr("Passphrase of the key");
+        placeholder: @tr("Passphrase of the key");
+        secret: true;
+        accepted => { root.send(); }
+        init => { self.focus(); }
+    }
+    TextButton {
+        label: @tr("Connect");
+        main: true;
+        clicked => { root.send(); }
+    }
+}
+
+// Stands in the place of the work while there is no connection: what is going on, why it does not
+// work, and what the user can do about it.
+export component LinkStatus inherits Rectangle {
+    callback edit();
+
+    property <Problem> problem: State.problem;
+    property <bool> asks-passphrase: root.problem == Problem.passphrase-needed || root.problem == Problem.passphrase-wrong;
+    property <bool> asks-trust: root.problem == Problem.host-key-unknown || root.problem == Problem.host-key-changed;
+    // The user has to decide something before it can go on.
+    property <bool> asks: root.asks-passphrase || root.asks-trust;
+
+    property <string> title: root.problem == Problem.lost ? @tr("Connection lost")
+        : root.problem == Problem.host-not-found ? @tr("Server not found")
+        : root.problem == Problem.no-answer ? @tr("The server does not answer")
+        : root.problem == Problem.refused ? @tr("No SSH server on port {}", State.problem-detail)
+        : root.problem == Problem.key-file-missing ? @tr("Key file not found")
+        : root.problem == Problem.key-file-unusable ? @tr("This file is not a private key Inkeeper can read")
+        : root.problem == Problem.passphrase-needed ? @tr("The key is protected by a passphrase")
+        : root.problem == Problem.passphrase-wrong ? @tr("Wrong passphrase")
+        : root.problem == Problem.login-rejected ? @tr("The server rejected the login")
+        : root.problem == Problem.host-key-unknown ? @tr("First connection to this server")
+        : root.problem == Problem.host-key-changed ? @tr("The server has another key than before")
+        : root.problem == Problem.other ? @tr("Could not connect")
+        : State.link == Link.off ? @tr("Not connected")
+        : @tr("Connecting…");
+    property <string> explanation: root.problem == Problem.host-not-found
+            ? @tr("Check the address and your internet connection.")
+        : root.problem == Problem.no-answer
+            ? @tr("Check the address and that the server is running. A firewall, or the security list in the cloud, has to let port {} through.", State.problem-detail)
+        : root.problem == Problem.refused ? @tr("The computer answers, but not on this port.")
+        : root.problem == Problem.login-rejected
+            ? @tr("It does not know the user “{}” with this key. On Ubuntu in Oracle Cloud the user is called ubuntu.", State.problem-detail)
+        : root.asks-passphrase ? @tr("Inkeeper asks for it once per session and does not save it.")
+        : root.problem == Problem.host-key-unknown
+            ? @tr("This is the fingerprint of its key. From now on Inkeeper warns you if another server answers in its place.")
+        : root.problem == Problem.host-key-changed
+            ? @tr("Either the server was set up again, or someone is pretending to be it. Go on only if you know why the key has changed.")
+        : root.problem == Problem.none || root.problem == Problem.lost ? "" : State.problem-detail;
+
+    VerticalLayout {
+        width: min(440px, root.width - 48px);
+        alignment: center;
+        spacing: 14px;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+
+        VerticalLayout {
+            spacing: 2px;
+            Heading {
+                text: State.server.name;
+                font-size: Theme.title;
+                overflow: elide;
+            }
+            if State.server.name != State.server.address: Muted {
+                text: State.server.address;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.problem != Problem.none: VerticalLayout {
+                alignment: start;
+                padding-top: 1px;
+                Icon {
+                    source: root.problem == Problem.host-key-unknown || root.problem == Problem.passphrase-needed
+                        ? @image-url("icons/key.svg") : @image-url("icons/attention.svg");
+                    colorize: root.problem == Problem.host-key-unknown || root.problem == Problem.passphrase-needed
+                        ? Theme.info : root.problem == Problem.lost ? Theme.warning : Theme.error;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Heading {
+                    text: root.title;
+                    wrap: word-wrap;
+                }
+                if root.explanation != "": Prose { text: root.explanation; }
+                if root.asks-trust: Prose {
+                    accessible-label: @tr("Fingerprint");
+                    text: State.problem-detail;
+                    font-weight: 600;
+                }
+            }
+        }
+        if root.asks-passphrase && State.link == Link.stopped: PassphraseEntry { }
+        if State.link == Link.waiting || (State.link == Link.connecting && root.problem != Problem.none): Muted {
+            text: State.link == Link.connecting ? @tr("Trying again…") : @tr("Next attempt in {} s", State.retry-in);
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.asks-trust && State.link == Link.stopped: TextButton {
+                label: root.problem == Problem.host-key-unknown ? @tr("Trust and connect") : @tr("Trust the new key");
+                main: root.problem == Problem.host-key-unknown;
+                danger: root.problem == Problem.host-key-changed;
+                clicked => { Actions.trust-server(); }
+            }
+            // Stays in its place during another attempt, so that the buttons do not jump.
+            if !root.asks && State.link != Link.connected && (State.link == Link.off || root.problem != Problem.none): TextButton {
+                label: State.link == Link.off ? @tr("Connect") : @tr("Try now");
+                main: true;
+                enabled: State.link != Link.connecting;
+                clicked => { Actions.connect(); }
+            }
+            if State.link == Link.connecting || State.link == Link.waiting: TextButton {
+                label: @tr("Stop");
+                clicked => { Actions.disconnect(); }
+            }
+            if State.link != Link.connecting || root.problem != Problem.none: TextButton {
+                label: @tr("Edit…");
+                clicked => { root.edit(); }
+            }
+        }
+    }
+}

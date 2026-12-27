@@ -1,0 +1,133 @@
+import { Theme } from "theme.slint";
+import { State, Actions, Link } from "state.slint";
+import { OpenMenu } from "menu.slint";
+import { TitleBar } from "titlebar.slint";
+import { DialogKind } from "dialog.slint";
+import { SettingsDialog } from "settings.slint";
+import { FirstServer, LinkStatus, ServerDialog, RemoveDialog } from "server.slint";
+import { FilesPane, FileDetails } from "files.slint";
+import { Toasts } from "toasts.slint";
+
+export { State, Actions }
+
+export component App inherits Window {
+    title: "Inkeeper";
+    icon: @image-url("icons/inkeeper.svg");
+    background: Theme.board;
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: 760px;
+    min-height: 520px;
+    default-font-size: Theme.body;
+    // The title bar replaces the frame of Windows.
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 5px;
+
+    property <length> files-width: 300px;
+
+    property <int> theme: State.theme;
+    changed theme => { Theme.choose(root.theme); }
+
+    init => {
+        Theme.choose(root.theme);
+        OpenMenu.max-height = root.height - 16px;
+    }
+    changed width => { root.files-width = min(root.files-width, root.width - 360px); }
+    changed height => { OpenMenu.max-height = root.height - 16px; }
+
+    // Handled in Rust: setting `minimized` here is lost while a button fades, because Slint
+    // applies it later and by then has taken the state of the window from Windows again.
+    callback minimize();
+
+    function open-dialog(kind: DialogKind) {
+        if kind == DialogKind.settings {
+            settings.show();
+        } else if kind == DialogKind.server {
+            server.show();
+        } else if kind == DialogKind.remove-server {
+            remove-server.show();
+        }
+    }
+
+    forward-focus: keys;
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.F5 && State.has-files {
+                Actions.refresh-files();
+                return accept;
+            }
+            reject
+        }
+
+        // Clicking anything that is not a control takes the focus from the one that had it.
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                }
+            }
+        }
+
+        VerticalLayout {
+            TitleBar {
+                maximized: root.maximized;
+                open-dialog(kind) => { root.open-dialog(kind); }
+                minimize => { root.minimize(); }
+                toggle-maximized => { root.maximized = !root.maximized; }
+                close => { root.close(); }
+            }
+            // Files on the left, what is opened from them in the middle. The terminal will be a
+            // panel below the middle.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if State.has-files: FilesPane { width: root.files-width; }
+                if State.has-files: Rectangle {
+                    width: 1px;
+                    background: edge.has-hover || edge.pressed ? Theme.muted : Theme.border;
+                    edge := TouchArea {
+                        x: -3px;
+                        width: 7px;
+                        mouse-cursor: MouseCursor.ew-resize;
+                        moved => {
+                            root.files-width = min(root.width - 360px, max(200px, root.files-width + self.mouse-x - self.pressed-x));
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    if State.server.id == 0: FirstServer { }
+                    if State.server.id != 0 && State.link != Link.connected: LinkStatus {
+                        edit => {
+                            Actions.edit-server(State.server.id);
+                            root.open-dialog(DialogKind.server);
+                        }
+                    }
+                    if State.server.id != 0 && State.link == Link.connected: FileDetails { }
+                }
+            }
+        }
+    }
+
+    Toasts { }
+
+    settings := SettingsDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    server := ServerDialog {
+        width: root.width;
+        height: root.height;
+    }
+    remove-server := RemoveDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if !root.maximized: Rectangle {
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+}
