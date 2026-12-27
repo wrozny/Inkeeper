@@ -4,6 +4,7 @@
 //! The folder plays the file system, see `files.rs`.
 
 mod files;
+mod shell;
 
 use russh::{
     ChannelId,
@@ -59,6 +60,21 @@ impl server::Handler for TestServer {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some((channel, root)) = self.take(id).await else {
+            return session.channel_failure(id);
+        };
+        session.channel_success(id)?;
+        let command = String::from_utf8_lossy(command).into_owned();
+        tokio::spawn(shell::run(channel, command, root));
+        Ok(())
+    }
+
     async fn subsystem_request(
         &mut self,
         id: ChannelId,
@@ -78,6 +94,14 @@ impl server::Handler for TestServer {
         };
         russh_sftp::server::run(channel.into_stream(), files).await;
         Ok(())
+    }
+}
+
+/// Runs a command as a server would, see `shell.rs`.
+impl TestServer {
+    async fn take(&self, id: ChannelId) -> Option<(russh::Channel<Msg>, PathBuf)> {
+        let channel = self.channels.lock().await.remove(&id)?;
+        Some((channel, self.folder.clone()?))
     }
 }
 

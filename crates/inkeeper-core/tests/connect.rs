@@ -2,8 +2,10 @@
 
 use inkeeper_core::{
     connection::{Connection, Failure, connect},
+    extract::{self, extract},
     files::{self, Files, Problem},
     host_keys, key_files,
+    remove::{Failure as NotRemoved, remove},
     servers::{self, Server, Servers},
     transfer::{Failure as Failed, Progress, download},
 };
@@ -226,6 +228,158 @@ async fn download_files(world: &World, connection: &Connection) {
     assert_eq!(std::fs::read_dir(&here).unwrap().count(), before);
 }
 
+/// Everything below a folder goes, links without their targets, and what cannot go is named.
+async fn remove_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu");
+    for folder in [
+        "old/a/b/c",
+        "old/d",
+        "mixed/deep/locked",
+        "mixed/other",
+        "kept",
+    ] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    for number in 0..300 {
+        std::fs::write(home.join(format!("old/a/b/{number}")), "x").unwrap();
+    }
+    for (name, text) in [
+        ("kept/file", "x"),
+        ("old/to-kept.@link", "/home/ubuntu/kept"),
+        ("old/broken.@link", "/nowhere"),
+        ("old/%BF", "x"),
+        ("mixed/deep/locked.txt", "x"),
+        ("mixed/deep/plain.txt", "x"),
+        ("way.@link", "/"),
+    ] {
+        std::fs::write(home.join(name), text).unwrap();
+    }
+    let files = Files::open(connection).await.unwrap();
+    let delete = async |path: &str| {
+        let (folder, name) = files::split(path.as_bytes());
+        let list = files.list(folder).await.unwrap();
+        let entry = list.iter().find(|entry| entry.name == name).unwrap();
+        let progress = Progress::default();
+        let result = remove(&files, path.as_bytes(), entry, &progress).await;
+        (result, progress.done.into_inner())
+    };
+    // 300 files, two links, a strange name and five folders.
+    assert_eq!(delete("/home/ubuntu/old").await, (Ok(()), 308));
+    assert!(!home.join("old").exists());
+    assert!(home.join("kept/file").exists(), "followed a link");
+
+    let (result, _) = delete("/home/ubuntu/mixed").await;
+    let Err(NotRemoved::Left {
+        path,
+        problem,
+        count,
+    }) = result
+    else {
+        panic!("{result:?}")
+    };
+    assert_eq!((problem, count), (Problem::Denied, 2));
+    assert!(path.starts_with(b"/home/ubuntu/mixed/deep/locked"));
+    assert!(!home.join("mixed/deep/plain.txt").exists() && !home.join("mixed/other").exists());
+
+    // Neither directly nor through a link.
+    for path in ["/home", "/home/ubuntu", "/home/ubuntu/way/home"] {
+        assert_eq!(delete(path).await.0, Err(NotRemoved::Protected), "{path}");
+    }
+    assert_eq!(delete("/home/ubuntu/way").await.0, Ok(()));
+    assert!(home.join("kept/file").exists());
+}
+
+/// Every kind of archive is unpacked beside itself. Nothing is replaced, a name is never a command,
+/// and what cannot be unpacked leaves nothing behind.
+async fn extract_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/pack");
+    let bin = world.folder.join("server/bin");
+    std::fs::create_dir_all(home.join("in/sub")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(home.join("in/sub/ż.txt"), "content").unwrap();
+    std::fs::write(home.join("in/top.txt"), "top").unwrap();
+    // The script of the server finds this one, because Git for Windows has no unzip.
+    std::fs::write(bin.join("python3"), "#!/bin/sh\nexec python \"$@\"\n").unwrap();
+    std::fs::write(
+        home.join("make.py"),
+        r#"
+import bz2, gzip, lzma, tarfile, zipfile
+for name, mode in [("a.tar", "w"), ("b.tar.gz", "w:gz"), ("c.TGZ", "w:gz"), ("d.tar.xz", "w:xz"), ("e.tar.bz2", "w:bz2")]:
+    with tarfile.open(name, mode) as t: t.add("in/sub", "sub"); t.add("in/top.txt", "top.txt")
+with tarfile.open("own.tar.gz", "w:gz") as t: t.add("in", "own")
+with zipfile.ZipFile("f.zip", "w") as z: z.write("in/sub/ż.txt", "sub/ż.txt"); z.write("in/top.txt", "top.txt")
+z = bytearray(open("f.zip", "rb").read())
+at = z.find(b"PK\1\2")
+while at >= 0: z[at + 8] |= 1; at = z.find(b"PK\1\2", at + 4)
+open("secret.zip", "wb").write(z)
+for name, kind in [("g.txt.gz", gzip), ("h.txt.xz", lzma), ("i.txt.bz2", bz2)]:
+    with kind.open(name, "wb") as o: o.write(b"content")
+good = open("b.tar.gz", "rb").read()
+open("cut.tar.gz", "wb").write(good[:len(good) // 2])
+open("cut.zip", "wb").write(b"no archive")
+for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch pwned`.tar.gz", "a:b & c.tar.gz".replace(":", ""), "sp  ace.tar.gz"]:
+    open(name, "wb").write(good)
+"#,
+    )
+    .unwrap();
+    let made = Command::new("python")
+        .args(["-X", "utf8", "make.py"])
+        .current_dir(&home)
+        .status();
+    assert!(made.unwrap().success());
+    let unpack = async |name: &str| {
+        let path = format!("/home/ubuntu/pack/{name}");
+        let result = extract(connection, path.as_bytes()).await;
+        result.map(|path| {
+            let path = String::from_utf8(path).unwrap();
+            path.strip_prefix("/home/ubuntu/pack/").unwrap().to_owned()
+        })
+    };
+    let read = |path: String| std::fs::read_to_string(home.join(path)).unwrap();
+    for (name, folder) in [
+        ("a.tar", "a"),
+        ("b.tar.gz", "b"),
+        ("b.tar.gz", "b (2)"),
+        ("c.TGZ", "c"),
+        ("d.tar.xz", "d"),
+        ("e.tar.bz2", "e"),
+        ("f.zip", "f"),
+        ("-rf.tar.gz", "-rf"),
+        ("it's; touch pwned; '.tar.gz", "it's; touch pwned; '"),
+        (
+            "$(touch pwned) `touch pwned`.tar.gz",
+            "$(touch pwned) `touch pwned`",
+        ),
+        ("ab & c.tar.gz", "ab & c"),
+        ("sp  ace.tar.gz", "sp  ace"),
+    ] {
+        assert_eq!(unpack(name).await.as_deref(), Ok(folder), "{name}");
+        assert_eq!(read(format!("{folder}/sub/ż.txt")), "content", "{name}");
+        assert_eq!(read(format!("{folder}/top.txt")), "top", "{name}");
+    }
+    // A folder that would only hold one with the same name is left out.
+    assert_eq!(unpack("own.tar.gz").await.as_deref(), Ok("own"));
+    assert_eq!(read("own/top.txt".into()), "top");
+    for (name, file) in [
+        ("g.txt.gz", "g.txt"),
+        ("g.txt.gz", "g.txt (2)"),
+        ("h.txt.xz", "h.txt"),
+        ("i.txt.bz2", "i.txt"),
+    ] {
+        assert_eq!(unpack(name).await.as_deref(), Ok(file), "{name}");
+        assert_eq!(read(file.into()), "content", "{name}");
+    }
+
+    let before = std::fs::read_dir(&home).unwrap().count();
+    assert_eq!(unpack("secret.zip").await, Err(extract::Failure::Password));
+    for name in ["cut.tar.gz", "cut.zip"] {
+        let failure = unpack(name).await.unwrap_err();
+        assert!(matches!(failure, extract::Failure::Other(_)), "{failure:?}");
+    }
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), before);
+    assert!(!home.join("pwned").exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connecting() {
     let mut world = World::new();
@@ -253,6 +407,8 @@ async fn connecting() {
 
     list_files(&world, &connection).await;
     download_files(&world, &connection).await;
+    remove_files(&world, &connection).await;
+    extract_files(&world, &connection).await;
 
     // The end of the connection is noticed.
     world.stop();

@@ -1,7 +1,7 @@
 //! SFTP on a folder of this computer, which plays the whole file system of a server.
 //!
 //! Windows cannot hold everything Linux can, so some names stand for something else:
-//! `%BF` in a name is that byte, `locked…` may not be opened, `x.@link` is the link `x` to the path
+//! `%BF` in a name is that byte, `locked…` may not be opened or deleted, `x.@link` is the link `x` to the path
 //! in the file, and `x.@many` is a folder `x` with as many files as the number in the file.
 
 use russh_sftp::{
@@ -70,6 +70,11 @@ fn decode(name: &str) -> Vec<u8> {
     bytes
 }
 
+fn is_locked(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("locked"))
+}
+
 fn beside(path: &Path, ending: &str) -> PathBuf {
     path.with_file_name(format!(
         "{}{ending}",
@@ -118,6 +123,15 @@ impl Files {
         Ok(at)
     }
 
+    /// Where a file, a folder or a link itself is on this computer.
+    fn place(&self, path: &[u8]) -> Result<PathBuf, StatusCode> {
+        let at = path.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+        match self.find(&path[..at], 8)? {
+            Found::Folder(folder) => Ok(folder.join(encode(&path[at + 1..]))),
+            _ => Err(StatusCode::NoSuchFile),
+        }
+    }
+
     fn list(&self, path: &[u8]) -> Result<Vec<File>, StatusCode> {
         let folder = match self.find(path, 8)? {
             Found::Folder(folder) => folder,
@@ -132,10 +146,7 @@ impl Files {
             }
             Found::File(_) => return Err(StatusCode::Failure),
         };
-        if folder
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("locked"))
-        {
+        if is_locked(&folder) {
             return Err(StatusCode::PermissionDenied);
         }
         let entries = fs::read_dir(folder)
@@ -198,10 +209,18 @@ impl Handler for Files {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let path = if path == "." {
-            SftpString::from(HOME)
-        } else {
-            path
+        let path = match self.find(path.as_bytes(), 8) {
+            _ if path == "." => HOME.into(),
+            Ok(Found::Folder(real) | Found::File(real)) => {
+                let inside = real.strip_prefix(&self.root).expect("below the root");
+                let mut path = Vec::new();
+                for part in inside {
+                    path.push(b'/');
+                    path.extend(decode(part.to_str().expect("a readable name")));
+                }
+                SftpString::from(if path.is_empty() { b"/".to_vec() } else { path })
+            }
+            _ => path,
         };
         Ok(Name {
             id,
@@ -242,6 +261,30 @@ impl Handler for Files {
         Ok(Name { id, files })
     }
 
+    async fn remove(&mut self, _: u32, path: SftpString) -> Result<Status, StatusCode> {
+        self.wait().await;
+        let place = self.place(path.as_bytes())?;
+        if is_locked(&place) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let link = beside(&place, ".@link");
+        if place.is_dir() {
+            return Err(StatusCode::Failure);
+        }
+        fs::remove_file(if link.exists() { link } else { place })
+            .map_err(|_| StatusCode::NoSuchFile)?;
+        Err(StatusCode::Ok)
+    }
+
+    async fn rmdir(&mut self, _: u32, path: SftpString) -> Result<Status, StatusCode> {
+        let place = self.place(path.as_bytes())?;
+        if is_locked(&place) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        fs::remove_dir(place).map_err(|_| StatusCode::Failure)?;
+        Err(StatusCode::Ok)
+    }
+
     async fn close(&mut self, _: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
         self.open.remove(handle.as_bytes());
         self.reading.remove(handle.as_bytes());
@@ -258,10 +301,7 @@ impl Handler for Files {
         let Found::File(path) = self.find(path.as_bytes(), 8)? else {
             return Err(StatusCode::Failure);
         };
-        let locked = path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("locked"));
-        if locked {
+        if is_locked(&path) {
             return Err(StatusCode::PermissionDenied);
         }
         let file = fs::File::open(path).map_err(|_| StatusCode::NoSuchFile)?;
