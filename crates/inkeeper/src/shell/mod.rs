@@ -1,14 +1,21 @@
 //! What the window shows, and what happens when the user does something. Lives on the UI thread.
 
-use crate::downloads::{self, Download, Downloads};
+mod editor;
+mod jobs;
+mod terminals;
+
+pub use editor::find;
+
 use crate::{
-    App, DownloadInfo, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem,
-    ServerDraft, ServerRow, State, ToastKind, language,
+    App, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem, ServerDraft,
+    ServerRow, State, ToastKind, language,
     link::{Event, Link},
     toasts::Toasts,
     tree::{self, Tree, Wanted},
     with_shell,
+    work::{self, Work},
 };
+use editor::Next;
 use inkeeper_core::{
     PublicKey,
     connection::{Connection, Failure},
@@ -16,7 +23,6 @@ use inkeeper_core::{
     host_keys, key_files,
     servers::{self, Server, Servers},
     settings::{self, Settings},
-    transfer::{Copied, Failure as CopyFailure, Progress},
 };
 use slint::{ComponentHandle, Global, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::{
@@ -47,9 +53,11 @@ pub struct Shell {
     files_opening: bool,
     /// Stays while a lost connection comes back.
     tree: Rc<Tree>,
-    downloads: Downloads,
-    /// Shows how far the download is.
+    work: Work,
+    /// Shows how far the work is.
     progress: Timer,
+    editor: editor::Editor,
+    terminals: terminals::Terminals,
     /// Kept in memory only, so that a lost connection comes back without asking again.
     passphrases: HashMap<u32, String>,
     /// The key the server has shown and the user has not confirmed yet.
@@ -101,13 +109,18 @@ impl Shell {
             files: None,
             files_opening: false,
             tree: Rc::default(),
-            downloads: Downloads::default(),
+            work: Work::default(),
             progress: Timer::default(),
+            editor: editor::Editor::default(),
+            terminals: terminals::Terminals::default(),
             passphrases: HashMap::new(),
             shown_key: None,
             countdown: Timer::default(),
         };
-        shell.state(|state| state.set_files(ModelRc::from(shell.tree.clone())));
+        shell.state(|state| {
+            state.set_files(ModelRc::from(shell.tree.clone()));
+            state.set_terminal_lines(shell.terminal_lines());
+        });
         shell.show_settings();
         shell.show_servers();
         match shell.servers.current().map(|server| server.id) {
@@ -137,7 +150,7 @@ impl Shell {
 
     fn downloads_folder(&self) -> PathBuf {
         if self.settings.downloads.as_os_str().is_empty() {
-            downloads::standard_folder()
+            work::standard_folder()
         } else {
             self.settings.downloads.clone()
         }
@@ -206,25 +219,15 @@ impl Shell {
             Some(ToastKind::SettingsNotSaved) => self.save_settings(),
             Some(ToastKind::ServersNotSaved) => self.save_servers(),
             Some(ToastKind::Downloaded | ToastKind::DownloadedPartly) => {
-                if let Some(path) = &self.downloads.finished
-                    && let Err(error) = downloads::show_in_explorer(path)
+                if let Some(path) = &self.work.finished
+                    && let Err(error) = work::show_in_explorer(path)
                 {
                     self.toasts
                         .show(ToastKind::DownloadFailed, error.to_string());
                 }
             }
-            Some(
-                ToastKind::DownloadFailed
-                | ToastKind::DownloadDenied
-                | ToastKind::DownloadMissing
-                | ToastKind::DiskFull,
-            ) => {
-                if let Some(download) = self.downloads.failed.take() {
-                    self.downloads.add(download);
-                    self.next_download();
-                }
-            }
-            _ => {}
+            Some(_) => self.try_again(),
+            None => {}
         }
     }
 
@@ -240,6 +243,10 @@ impl Shell {
             return;
         }
         if !same {
+            if self.must_ask(Next::Server(id)) {
+                return;
+            }
+            self.forget_text();
             self.forget_files();
         }
         self.current = id;
@@ -355,11 +362,15 @@ impl Shell {
     }
 
     pub fn remove_server(&mut self, id: u32) {
+        if id == self.current && self.must_ask(Next::RemoveServer(id)) {
+            return;
+        }
         self.servers.remove(id);
         self.passphrases.remove(&id);
         self.save_servers();
         if id == self.current {
             self.drop_connection();
+            self.forget_text();
             self.forget_files();
             self.current = 0;
             match self.servers.current().map(|server| server.id) {
@@ -403,6 +414,15 @@ impl Shell {
     }
 
     pub fn disconnect(&mut self) {
+        if self.must_ask(Next::Disconnect) {
+            return;
+        }
+        self.forget_text();
+        self.close();
+    }
+
+    /// Says goodbye to the server, at the latest when the program ends.
+    pub fn close(&mut self) {
         self.drop_connection();
         self.forget_files();
         self.show_link(LinkState::Off, Problem::None, "");
@@ -438,8 +458,9 @@ impl Shell {
         self.shown_key = None;
         self.files = None;
         self.files_opening = false;
-        self.downloads.pause();
-        self.show_downloads();
+        self.pause_work();
+        self.save_lost();
+        self.terminals_lost();
         if let Some(connection) = self.connection.take() {
             self.link.close(connection);
         }
@@ -455,18 +476,21 @@ impl Shell {
                 self.link.settled();
                 self.show_link(LinkState::Connected, Problem::None, "");
                 self.open_files();
-                self.next_download();
+                self.next_job();
             }
             Event::Lost => {
-                self.downloads.pause();
-                self.show_downloads();
+                self.pause_work();
+                self.save_lost();
+                self.terminals_lost();
                 self.connection = None;
                 self.files = None;
                 self.files_opening = false;
                 self.wait(Problem::Lost, "");
             }
             Event::Failed(failure) => self.failed(failure),
-            Event::Downloaded(number, result) => self.downloaded(number, result),
+            Event::Worked(number, outcome) => self.worked(number, outcome),
+            Event::Opened(path, result) => self.file_opened(path, result),
+            Event::Saved(result) => self.file_saved(result),
             Event::Files(result) => self.files_opened(result),
             Event::Listed(id, asked, result) => {
                 if let Err(FilesProblem::Gone(_)) = result {
@@ -566,109 +590,14 @@ impl Shell {
     }
 
     fn forget_files(&mut self) {
-        if self.downloads.clear() {
-            self.toasts.show(ToastKind::DownloadsStopped, "");
+        if self.work.clear() {
+            self.toasts.show(ToastKind::WorkStopped, "");
         }
-        self.show_downloads();
+        self.show_work();
+        self.close_terminals();
         self.tree.clear();
         self.state(|state| state.set_files_problem("".into()));
         self.show_files();
-    }
-
-    // Downloads
-
-    pub fn download_file(&mut self, id: u32) {
-        if let Some((path, entry)) = self.tree.file(id) {
-            self.downloads.add(Download { path, entry });
-            self.next_download();
-        }
-    }
-
-    pub fn cancel_download(&mut self) {
-        self.downloads.cancel();
-        self.next_download();
-    }
-
-    /// Starts the next one, if nothing runs. Without a connection it waits for the next.
-    fn next_download(&mut self) {
-        if let (Some(connection), Some((number, download))) =
-            (&self.connection, self.downloads.next())
-        {
-            let progress = Arc::new(Progress::default());
-            let task = self.link.download(
-                connection.clone(),
-                number,
-                download,
-                self.downloads_folder(),
-                progress.clone(),
-            );
-            self.downloads.started(number, progress, task);
-        }
-        self.show_downloads();
-    }
-
-    fn downloaded(&mut self, number: u64, result: Result<Copied, CopyFailure>) {
-        // It goes on once the connection is back.
-        let lost = matches!(result, Err(CopyFailure::Server(FilesProblem::Gone(_))));
-        if lost && self.connection.as_ref().is_none_or(|c| c.is_over()) {
-            return;
-        }
-        let Some(download) = self.downloads.ended(number) else {
-            return;
-        };
-        let name = tree::readable(&download.path);
-        let (kind, detail) = match result {
-            Ok(copied) => {
-                let shown = key_files::shown_path(&copied.path);
-                self.downloads.finished = Some(copied.path);
-                if copied.skipped == 0 {
-                    (ToastKind::Downloaded, shown)
-                } else {
-                    (ToastKind::DownloadedPartly, copied.skipped.to_string())
-                }
-            }
-            Err(failure) => {
-                self.downloads.failed = Some(download);
-                match failure {
-                    CopyFailure::Server(FilesProblem::Denied) => (ToastKind::DownloadDenied, name),
-                    CopyFailure::Server(FilesProblem::Missing) => {
-                        (ToastKind::DownloadMissing, name)
-                    }
-                    CopyFailure::DiskFull => (ToastKind::DiskFull, name),
-                    CopyFailure::Server(
-                        FilesProblem::Other(reason) | FilesProblem::Gone(reason),
-                    )
-                    | CopyFailure::Disk(reason) => {
-                        (ToastKind::DownloadFailed, format!("{name}\n{reason}"))
-                    }
-                    // Not offered for these; it has changed since the folder was read.
-                    CopyFailure::NoContent => (ToastKind::DownloadFailed, name),
-                }
-            }
-        };
-        self.toasts.show(kind, detail);
-        self.next_download();
-    }
-
-    fn show_downloads(&self) {
-        let info = self.downloads.shown().map(|(download, percent, waiting)| {
-            let name = download.path.rsplit(|byte| *byte == b'/').next();
-            DownloadInfo {
-                name: tree::readable(name.unwrap_or_default()).into(),
-                percent,
-                waiting: waiting as i32,
-                running: self.downloads.is_running(),
-            }
-        });
-        self.state(|state| state.set_download(info.unwrap_or_default()));
-        if !self.downloads.is_running() {
-            self.progress.stop();
-        } else if !self.progress.running() {
-            let often = Duration::from_millis(200);
-            self.progress.start(TimerMode::Repeated, often, || {
-                with_shell(|shell| shell.show_downloads())
-            });
-        }
     }
 
     fn show_files(&self) {
@@ -689,6 +618,7 @@ impl Shell {
                     tree::size(entry.size).into()
                 },
                 modified: modified.unwrap_or_default().into(),
+                can_edit: !entry.folder && !entry.special,
             }
         });
         let connected = self.connection.is_some();

@@ -291,9 +291,6 @@ msgstr "Pobierz na komputer"
 msgid "Downloaded"
 msgstr "Pobrano"
 
-msgid "Downloads stopped"
-msgstr "Pobieranie przerwane"
-
 msgid "The disk is full"
 msgstr "Dysk jest pełny"
 
@@ -302,9 +299,6 @@ msgstr "Nie pobrano"
 
 msgid "Left out: {}. These are files without permission to read, special files and links to folders."
 msgstr "Pominięto: {}. To pliki bez uprawnień do odczytu, pliki specjalne i dowiązania do folderów."
-
-msgid "The connection to the server was closed."
-msgstr "Połączenie z serwerem zostało zamknięte."
 
 msgid "No permission to read {}"
 msgstr "Brak uprawnień do odczytu {}"
@@ -342,5 +336,218 @@ msgstr "Pobieranie {}"
 msgid "{0}, {1} more waiting"
 msgstr "{0}, w kolejce: {1}"
 
-msgid "Cancel download"
-msgstr "Anuluj pobieranie"
+msgid "A terminal needs a connection to the server."
+msgstr "Terminal wymaga połączenia z serwerem."
+
+msgid "Close file"
+msgstr "Zamknij plik"
+
+msgid "Close search"
+msgstr "Zamknij wyszukiwanie"
+
+msgid "Close {}"
+msgstr "Zamknij {}"
+
+msgid "Content of {}"
+msgstr "Treść pliku {}"
+
+msgid "Copy"
+msgstr "Kopiuj"
+
+msgid "Delete"
+msgstr "Usuń"
+
+msgid "Delete this file?"
+msgstr "Usunąć ten plik?"
+
+msgid "Delete this folder?"
+msgstr "Usunąć ten folder?"
+
+msgid "Deleted: {}"
+msgstr "Usunięto: {}"
+
+msgid "Delete…"
+msgstr "Usuń…"
+
+msgid "Deleting {}"
+msgstr "Usuwanie {}"
+
+msgid "Do not save"
+msgstr "Nie zapisuj"
+
+msgid "Edit"
+msgstr "Edytuj"
+
+msgid "Ended with the connection"
+msgstr "Zakończony razem z połączeniem"
+
+msgid "Everything in it is deleted from the server. There is no recycle bin to get it back from."
+msgstr "Cała jego zawartość zostanie usunięta z serwera. Nie ma tam kosza, z którego można ją przywrócić."
+
+msgid "Find (Ctrl+F)"
+msgstr "Znajdź (Ctrl+F)"
+
+msgid "Find in this file"
+msgstr "Znajdź w pliku"
+
+msgid "Hide terminal"
+msgstr "Ukryj terminal"
+
+msgid "It is deleted from the server. There is no recycle bin to get it back from."
+msgstr "Zostanie usunięty z serwera. Nie ma tam kosza, z którego można go przywrócić."
+
+msgid "New terminal"
+msgstr "Nowy terminal"
+
+msgid "Next (Enter)"
+msgstr "Następne (Enter)"
+
+msgid "No permission to delete {}"
+msgstr "Brak uprawnień do usunięcia {}"
+
+msgid "No permission to read {} or to write beside it"
+msgstr "Brak uprawnień do odczytu {} lub do zapisu obok niego"
+
+msgid "No permission to write to {}"
+msgstr "Brak uprawnień do zapisu w {}"
+
+msgid "No terminal is open."
+msgstr "Żaden terminal nie jest otwarty."
+
+msgid "Not deleted"
+msgstr "Nie usunięto"
+
+msgid "Not found"
+msgstr "Nie znaleziono"
+
+msgid "Not opened"
+msgstr "Nie otwarto"
+
+msgid "Not saved"
+msgstr "Niezapisany"
+
+msgid "Not saved yet: the server asks for the password of your user."
+msgstr "Jeszcze nie zapisano: serwer prosi o hasło Twojego użytkownika."
+
+msgid "Not saved: the disk of the server is full."
+msgstr "Nie zapisano: dysk serwera jest pełny."
+
+msgid "Not saved: the file on the server was changed or deleted after you opened it."
+msgstr "Nie zapisano: plik na serwerze został zmieniony lub usunięty po otwarciu."
+
+msgid "Not saved: there is no connection. Your text stays here."
+msgstr "Nie zapisano: brak połączenia. Twój tekst zostaje tutaj."
+
+msgid "Not saved: wrong password."
+msgstr "Nie zapisano: złe hasło."
+
+msgid "Not saved: your user has no administrator rights on this server."
+msgstr "Nie zapisano: Twój użytkownik nie ma na tym serwerze uprawnień administratora."
+
+msgid "Not saved: your user may not write to this file."
+msgstr "Nie zapisano: Twój użytkownik nie może zapisywać w tym pliku."
+
+msgid "Not saved: {}"
+msgstr "Nie zapisano: {}"
+
+msgid "Not unpacked"
+msgstr "Nie rozpakowano"
+
+msgid "Not uploaded"
+msgstr "Nie wysłano"
+
+msgid "Only the link is deleted, not what it leads to."
+msgstr "Zostanie usunięte tylko dowiązanie, a nie to, na co wskazuje."
+
+msgid "Open again"
+msgstr "Otwórz ponownie"
+
+msgid "Open terminal here"
+msgstr "Otwórz tu terminal"
+
+msgid "Password on the server"
+msgstr "Hasło na serwerze"
+
+msgid "Paste"
+msgstr "Wklej"
+
+msgid "Previous"
+msgstr "Poprzednie"
+
+msgid "Save anyway"
+msgstr "Zapisz mimo to"
+
+msgid "Save as administrator"
+msgstr "Zapisz jako administrator"
+
+msgid "Save the changes?"
+msgstr "Zapisać zmiany?"
+
+msgid "Saving…"
+msgstr "Zapisywanie…"
+
+msgid "Select all"
+msgstr "Zaznacz wszystko"
+
+msgid "Stopped"
+msgstr "Przerwano"
+
+msgid "Terminal"
+msgstr "Terminal"
+
+msgid "Terminal (Ctrl+`)"
+msgstr "Terminal (Ctrl+`)"
+
+msgid "Terminal {}"
+msgstr "Terminal {}"
+
+msgid "The connection to the server was closed before all files were done."
+msgstr "Połączenie z serwerem zostało zamknięte, zanim skończono wszystkie pliki."
+
+msgid "The connection was lost while unpacking {}"
+msgstr "Utracono połączenie podczas rozpakowywania {}"
+
+msgid "The disk of the server is full"
+msgstr "Dysk serwera jest pełny"
+
+msgid "The program {} is missing on the server. Install it and try again."
+msgstr "Na serwerze brakuje programu {}. Zainstaluj go i spróbuj ponownie."
+
+msgid "The server needs {} to work."
+msgstr "Serwer potrzebuje {} do działania."
+
+msgid "There is no room on the server for {}"
+msgstr "Na serwerze brakuje miejsca na {}"
+
+msgid "Unpack here"
+msgstr "Rozpakuj tutaj"
+
+msgid "Unpacking on the server…"
+msgstr "Rozpakowywanie na serwerze…"
+
+msgid "Unpacking {}"
+msgstr "Rozpakowywanie {}"
+
+msgid "Upload files…"
+msgstr "Wyślij pliki…"
+
+msgid "Upload folders…"
+msgstr "Wyślij foldery…"
+
+msgid "Uploaded"
+msgstr "Wysłano"
+
+msgid "Uploading {}"
+msgstr "Wysyłanie {}"
+
+msgid "{} is larger than 1 MB. Download it to work with it."
+msgstr "{} ma ponad 1 MB. Pobierz go, aby z nim pracować."
+
+msgid "{} is not a text in UTF-8."
+msgstr "{} nie jest tekstem w UTF-8."
+
+msgid "{} is protected by a password. Unpack it in the terminal."
+msgstr "{} jest chroniony hasłem. Rozpakuj go w terminalu."
+
+msgid "“{}” has changes that are not on the server yet."
+msgstr "„{}” ma zmiany, których nie ma jeszcze na serwerze."

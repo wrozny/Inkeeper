@@ -1,7 +1,9 @@
 """Scenarios of the window."""
 
 import json
+import os
 import time
+import zipfile
 
 from harness import case, free_port
 
@@ -322,11 +324,11 @@ def window_unreadable_servers(env):
     assert len(list(env.home.glob("servers.unreadable-*.json"))) == 1
 
 
-def with_files(env, delay=0):
+def with_files(env, delay=0, picks=""):
     """A window that is connected to a server whose files the scenario has prepared."""
     user_key, host_key, port = env.key("id_ed25519"), env.host_key(), free_port()
     server = env.server(port, host_key, user_key, delay)
-    window = env.window()
+    window = env.window(INKEEPER_PICKS=picks)
     fill(window, port)
     window.click("Connect")
     window.click("Trust and connect")
@@ -470,6 +472,8 @@ def window_download(env):
     window.hides("Downloaded")
     window.key(window.MENU)
     window.shows("Download", "Button")
+    # Below Edit.
+    window.key(window.DOWN)
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.wait(lambda: (here / "data (2).bin").read_bytes() == content)
@@ -509,6 +513,256 @@ def window_download_interrupted(env):
 
     download(window, "big.bin")
     download(window, "small.txt")
-    window.click("Cancel download")
+    window.click("Cancel")
     window.wait(lambda: (here / "small.txt").read_text() == "1")
     assert sorted(p.name for p in here.iterdir()) == ["big.bin", "small.txt"]
+
+
+def menu(window, name, choice):
+    window.click(name, "ListItem", button="Right")
+    window.click(choice)
+
+
+@case
+def window_remove(env):
+    """Deleting asks first, names what cannot go, and is not offered for folders the server needs."""
+    (env.files / "old" / "deep").mkdir(parents=True)
+    (env.files / "old" / "deep" / "a.txt").write_text("")
+    (env.files / "kept.txt").write_text("")
+    (env.files / "mixed").mkdir()
+    (env.files / "mixed" / "locked.txt").write_text("")
+    window, _, _ = with_files(env)
+    menu(window, "old", "Delete…")
+    asks = window.inside("Delete this folder?")
+    assert asks.value("Path") == "/home/ubuntu/old"
+    asks.click("Cancel")
+    window.hides("Delete this folder?", "Groupbox")
+    assert (env.files / "old").exists()
+    menu(window, "old", "Delete…")
+    window.inside("Delete this folder?").click("Delete")
+    window.hides("old", "ListItem")
+    assert not (env.files / "old").exists()
+
+    menu(window, "mixed", "Delete…")
+    window.inside("Delete this folder?").click("Delete")
+    window.shows("Not deleted")
+
+    # With the keyboard, as in every list of files.
+    window.click("kept.txt", "ListItem")
+    chosen(window, "kept.txt")
+    window.key("\x7f")
+    window.inside("Delete this file?").click("Delete")
+    window.hides("kept.txt", "ListItem")
+    window.click("/", "ListItem")
+    for name in ("/", "home", "/home/ubuntu"):
+        window.click(name, "ListItem", button="Right")
+        window.shows("Open terminal here", "Button")
+        assert not window.all("Delete…"), f"{name} can be deleted"
+        window.key(window.ESCAPE)
+        window.hides("Open terminal here", "Button")
+
+
+@case
+def window_unpack(env):
+    """An archive is unpacked beside itself, a second time under another name, and a broken one
+    leaves nothing but a message. Only archives offer it."""
+    with zipfile.ZipFile(env.files / "site.zip", "w") as archive:
+        archive.writestr("site/index.html", "hello")
+    (env.files / "broken.zip").write_text("no archive")
+    (env.files / "plain.txt").write_text("")
+    if os.name == "nt":
+        (env.path / "server" / "bin").mkdir()
+        (env.path / "server" / "bin" / "python3").write_text('#!/bin/sh\nexec python "$@"\n')
+    window, _, _ = with_files(env)
+    menu(window, "site.zip", "Unpack here")
+    window.shows("site", "ListItem")
+    assert (env.files / "site" / "index.html").read_text() == "hello"
+    before = sorted(path.name for path in env.files.iterdir())
+    menu(window, "broken.zip", "Unpack here")
+    window.shows("Not unpacked")
+    assert sorted(path.name for path in env.files.iterdir()) == before
+    window.click("plain.txt", "ListItem", button="Right")
+    window.shows("Download", "Button")
+    assert not window.all("Unpack here")
+
+
+@case
+def window_upload(env):
+    """Files and folders of this computer go into the folder whose menu was used. Nothing is
+    replaced, and a folder without permission says so."""
+    here = env.path / "mine"
+    (here / "site" / "deep").mkdir(parents=True)
+    (here / "site" / "deep" / "a.txt").write_text("a")
+    (here / "b.txt").write_text("b")
+    (env.files / "inbox").mkdir()
+    (env.files / "locked").mkdir()
+    window, _, _ = with_files(env, picks=os.pathsep.join([str(here / "site"), str(here / "b.txt")]))
+    inbox = env.files / "inbox"
+    menu(window, "inbox", "Upload files…")
+    window.wait(lambda: (inbox / "site" / "deep" / "a.txt").read_text() == "a")
+    window.wait(lambda: (inbox / "b.txt").read_text() == "b")
+    window.hides("Uploading b.txt")
+    menu(window, "inbox", "Upload files…")
+    window.wait(lambda: (inbox / "b (2).txt").read_text() == "b")
+    assert sorted(path.name for path in inbox.iterdir()) == ["b (2).txt", "b.txt", "site", "site (2)"]
+    menu(window, "locked", "Upload files…")
+    window.shows("Not uploaded")
+
+
+def content(name):
+    return f"Content of {name}"
+
+
+@case
+def window_editor(env):
+    """A text is opened, changed, searched and saved with its line ends. A change of somebody else is
+    not overwritten without a question, and nothing that was typed is lost without one."""
+    note, other = env.files / "note.txt", env.files / "other.txt"
+    note.write_bytes(b"one\r\ntwo\r\n")
+    other.write_text("other")
+    (env.files / "picture.png").write_bytes(b"\x89PNG\0\0")
+    window, server, serve = with_files(env)
+    menu(window, "note.txt", "Edit")
+    assert window.value(content("note.txt"), "TextInput") == "one\ntwo\n"
+    window.key("x")
+    window.shows("Not saved")
+    window.shortcut("s")
+    window.wait(lambda: note.read_bytes() == b"xone\r\ntwo\r\n")
+    window.hides("Not saved")
+
+    window.shortcut("f")
+    window.type("Find in this file", "TWO")
+    window.key(window.RETURN)
+    window.key(window.ESCAPE)
+    window.key("2")
+    assert window.value(content("note.txt"), "TextInput") == "xone\n2\n"
+    window.key(window.TAB)
+    assert window.value(content("note.txt"), "TextInput") == "xone\n2\t\n"
+
+    note.write_bytes(b"somebody else was here")
+    window.shortcut("s")
+    window.click("Save anyway")
+    window.wait(lambda: note.read_bytes() == b"xone\r\n2\t\r\n")
+    window.hides("Save anyway")
+
+    # Opening another one asks, and so does closing the window.
+    window.key("y")
+    menu(window, "other.txt", "Edit")
+    window.inside("Save the changes?").click("Cancel")
+    window.shows(content("note.txt"), "TextInput")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Cancel")
+    menu(window, "other.txt", "Edit")
+    window.inside("Save the changes?").click("Save")
+    window.shows(content("other.txt"), "TextInput")
+    assert note.read_bytes() == b"xone\r\n2\ty\r\n"
+
+    # A lost connection keeps the text.
+    window.click(content("other.txt"), "TextInput")
+    window.shortcut("a")
+    window.key("z")
+    stop(server)
+    window.shows("Connection lost", "Groupbox")
+    serve()
+    connected(window)
+    assert window.value(content("other.txt"), "TextInput") == "z"
+    window.click("Close file")
+    window.inside("Save the changes?").click("Do not save")
+    window.hides(content("other.txt"), "TextInput")
+    assert other.read_text() == "other"
+    menu(window, "picture.png", "Edit")
+    window.shows("Not opened")
+    window.click("Close window")
+    assert window.process.wait(5) == 0
+
+
+SUDO = """#!/bin/sh
+# Plays sudo: the password is "sesame", and it may write to what the user may only read.
+if [ "$1" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
+IFS= read -r password
+if [ "$password" != sesame ]; then echo "sudo: 1 incorrect password attempt" >&2; exit 1; fi
+while [ "$1" != sh ]; do shift; done
+chmod u+w "$6"
+"$@"
+"""
+
+
+@case
+def window_editor_admin(env):
+    """A file of the system is saved through sudo, which asks for the password once it is needed. The
+    password is written nowhere."""
+    if os.name != "nt" and os.getuid() == 0:
+        return "left out: root may write to everything"
+    config, tools = env.files / "nginx.conf", env.path / "server" / "bin"
+    config.write_text("old")
+    config.chmod(0o444)
+    tools.mkdir()
+    (tools / "sudo").write_text(SUDO, newline="\n")
+    (tools / "sudo").chmod(0o755)
+    window, _, _ = with_files(env)
+    menu(window, "nginx.conf", "Edit")
+    window.shows(content("nginx.conf"), "TextInput")
+    window.key("x")
+    window.shortcut("s")
+    window.click("Save as administrator")
+    window.type("Password on the server", "wrong")
+    window.key(window.RETURN)
+    window.shows("Not saved: wrong password.", "Groupbox")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    window.wait(lambda: config.read_text() == "xold")
+    window.hides("Not saved")
+    for path in env.home.rglob("*"):
+        assert not path.is_file() or b"sesame" not in path.read_bytes(), path
+
+
+def says(window, text):
+    """The terminal shows a line with this text."""
+    window.wait(lambda: any(
+        text in window.tool("get_element_properties", elementHandle=line).get("accessibleLabel", "")
+        for line in window.find(matchElementId="Screen::row")
+    ))
+
+
+def enter(window, text):
+    for character in text + window.RETURN:
+        window.key(character)
+
+
+@case
+def window_terminal(env):
+    """A terminal starts in the folder whose menu was used, has the size of the window, and there may
+    be several. What it has shown stays after the connection is lost."""
+    (env.files / "docs").mkdir()
+    window, server, serve = with_files(env)
+    menu(window, "docs", "Open terminal here")
+    window.shows("Terminal", "TextInput")
+    enter(window, "pwd")
+    says(window, "/home/ubuntu/docs")
+    enter(window, "echo $((6*7))")
+    says(window, "42")
+
+    window.click("New terminal")
+    window.shows("Terminal 2", "Tab")
+    says(window, "welcome " + window.value("Terminal", "TextInput"))
+    enter(window, "echo second")
+    says(window, "second")
+    window.click("Terminal 1", "Tab")
+    says(window, "42")
+    window.click("Close Terminal 2")
+    window.hides("Terminal 2", "Tab")
+
+    window.shortcut("`")
+    window.hides("Terminal", "TextInput")
+    window.shortcut("`")
+    says(window, "42")
+
+    stop(server)
+    window.shows("Connection lost", "Groupbox")
+    window.shows("Ended with the connection")
+    says(window, "42")
+    serve()
+    connected(window)
+    window.click("New terminal")
+    enter(window, "exit")
+    window.hides("Terminal 2", "Tab")

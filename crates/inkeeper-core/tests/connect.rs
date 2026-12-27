@@ -2,10 +2,15 @@
 
 use inkeeper_core::{
     connection::{Connection, Failure, connect},
+    edit::{self, NotSaved, Rights},
+    extract::{self, extract},
     files::{self, Files, Problem},
     host_keys, key_files,
+    remove::{Failure as NotRemoved, remove},
     servers::{self, Server, Servers},
+    terminal::{self, Input, Size},
     transfer::{Failure as Failed, Progress, download},
+    upload::{self, upload},
 };
 use std::{
     io::{BufRead, BufReader},
@@ -39,6 +44,7 @@ impl World {
         unsafe {
             std::env::set_var("INKEEPER_HOME", folder.join("home"));
             std::env::set_var("USERPROFILE", &folder);
+            std::env::set_var("HOME", &folder);
         }
         Self {
             folder,
@@ -57,8 +63,9 @@ impl World {
     }
 
     fn serve(&mut self, port: u16, host_key: &Path, user_key: &Path) {
-        let program =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/test-server.exe");
+        let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/test-server")
+            .with_extension(std::env::consts::EXE_EXTENSION);
         let mut child = Command::new(program)
             .arg(port.to_string())
             .arg(host_key)
@@ -226,6 +233,281 @@ async fn download_files(world: &World, connection: &Connection) {
     assert_eq!(std::fs::read_dir(&here).unwrap().count(), before);
 }
 
+/// Everything below a folder goes, links without their targets, and what cannot go is named.
+async fn remove_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu");
+    for folder in [
+        "old/a/b/c",
+        "old/d",
+        "mixed/deep/locked",
+        "mixed/other",
+        "kept",
+    ] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    for number in 0..300 {
+        std::fs::write(home.join(format!("old/a/b/{number}")), "x").unwrap();
+    }
+    for (name, text) in [
+        ("kept/file", "x"),
+        ("old/to-kept.@link", "/home/ubuntu/kept"),
+        ("old/broken.@link", "/nowhere"),
+        ("old/%BF", "x"),
+        ("mixed/deep/locked.txt", "x"),
+        ("mixed/deep/plain.txt", "x"),
+        ("way.@link", "/"),
+    ] {
+        std::fs::write(home.join(name), text).unwrap();
+    }
+    let files = Files::open(connection).await.unwrap();
+    let delete = async |path: &str| {
+        let (folder, name) = files::split(path.as_bytes());
+        let list = files.list(folder).await.unwrap();
+        let entry = list.iter().find(|entry| entry.name == name).unwrap();
+        let progress = Progress::default();
+        let result = remove(&files, path.as_bytes(), entry, &progress).await;
+        (result, progress.done.into_inner())
+    };
+    // 300 files, two links, a strange name and five folders.
+    assert_eq!(delete("/home/ubuntu/old").await, (Ok(()), 308));
+    assert!(!home.join("old").exists());
+    assert!(home.join("kept/file").exists(), "followed a link");
+
+    let (result, _) = delete("/home/ubuntu/mixed").await;
+    let Err(NotRemoved::Left {
+        path,
+        problem,
+        count,
+    }) = result
+    else {
+        panic!("{result:?}")
+    };
+    assert_eq!((problem, count), (Problem::Denied, 2));
+    assert!(path.starts_with(b"/home/ubuntu/mixed/deep/locked"));
+    assert!(!home.join("mixed/deep/plain.txt").exists() && !home.join("mixed/other").exists());
+
+    // Neither directly nor through a link.
+    for path in ["/home", "/home/ubuntu", "/home/ubuntu/way/home"] {
+        assert_eq!(delete(path).await.0, Err(NotRemoved::Protected), "{path}");
+    }
+    assert_eq!(delete("/home/ubuntu/way").await.0, Ok(()));
+    assert!(home.join("kept/file").exists());
+}
+
+/// Every kind of archive is unpacked beside itself. Nothing is replaced, a name is never a command,
+/// and what cannot be unpacked leaves nothing behind.
+async fn extract_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/pack");
+    let bin = world.folder.join("server/bin");
+    std::fs::create_dir_all(home.join("in/sub")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(home.join("in/sub/ż.txt"), "content").unwrap();
+    std::fs::write(home.join("in/top.txt"), "top").unwrap();
+    if cfg!(windows) {
+        // The script of the server finds this one, because Git for Windows has no unzip.
+        std::fs::write(bin.join("python3"), "#!/bin/sh\nexec python \"$@\"\n").unwrap();
+    }
+    std::fs::write(
+        home.join("make.py"),
+        r#"
+import bz2, gzip, lzma, tarfile, zipfile
+for name, mode in [("a.tar", "w"), ("b.tar.gz", "w:gz"), ("c.TGZ", "w:gz"), ("d.tar.xz", "w:xz"), ("e.tar.bz2", "w:bz2")]:
+    with tarfile.open(name, mode) as t: t.add("in/sub", "sub"); t.add("in/top.txt", "top.txt")
+with tarfile.open("own.tar.gz", "w:gz") as t: t.add("in", "own")
+with zipfile.ZipFile("f.zip", "w") as z: z.write("in/sub/ż.txt", "sub/ż.txt"); z.write("in/top.txt", "top.txt")
+z = bytearray(open("f.zip", "rb").read())
+at = z.find(b"PK\1\2")
+while at >= 0: z[at + 8] |= 1; at = z.find(b"PK\1\2", at + 4)
+open("secret.zip", "wb").write(z)
+for name, kind in [("g.txt.gz", gzip), ("h.txt.xz", lzma), ("i.txt.bz2", bz2)]:
+    with kind.open(name, "wb") as o: o.write(b"content")
+good = open("b.tar.gz", "rb").read()
+open("cut.tar.gz", "wb").write(good[:len(good) // 2])
+open("cut.zip", "wb").write(b"no archive")
+for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch pwned`.tar.gz", "a:b & c.tar.gz".replace(":", ""), "sp  ace.tar.gz"]:
+    open(name, "wb").write(good)
+"#,
+    )
+    .unwrap();
+    let made = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args(["-X", "utf8", "make.py"])
+        .current_dir(&home)
+        .status();
+    assert!(made.unwrap().success());
+    let unpack = async |name: &str| {
+        let path = format!("/home/ubuntu/pack/{name}");
+        let result = extract(connection, path.as_bytes()).await;
+        result.map(|path| {
+            let path = String::from_utf8(path).unwrap();
+            path.strip_prefix("/home/ubuntu/pack/").unwrap().to_owned()
+        })
+    };
+    let read = |path: String| std::fs::read_to_string(home.join(path)).unwrap();
+    for (name, folder) in [
+        ("a.tar", "a"),
+        ("b.tar.gz", "b"),
+        ("b.tar.gz", "b (2)"),
+        ("c.TGZ", "c"),
+        ("d.tar.xz", "d"),
+        ("e.tar.bz2", "e"),
+        ("f.zip", "f"),
+        ("-rf.tar.gz", "-rf"),
+        ("it's; touch pwned; '.tar.gz", "it's; touch pwned; '"),
+        (
+            "$(touch pwned) `touch pwned`.tar.gz",
+            "$(touch pwned) `touch pwned`",
+        ),
+        ("ab & c.tar.gz", "ab & c"),
+        ("sp  ace.tar.gz", "sp  ace"),
+    ] {
+        assert_eq!(unpack(name).await.as_deref(), Ok(folder), "{name}");
+        assert_eq!(read(format!("{folder}/sub/ż.txt")), "content", "{name}");
+        assert_eq!(read(format!("{folder}/top.txt")), "top", "{name}");
+    }
+    // A folder that would only hold one with the same name is left out.
+    assert_eq!(unpack("own.tar.gz").await.as_deref(), Ok("own"));
+    assert_eq!(read("own/top.txt".into()), "top");
+    for (name, file) in [
+        ("g.txt.gz", "g.txt"),
+        ("g.txt.gz", "g.txt (2)"),
+        ("h.txt.xz", "h.txt"),
+        ("i.txt.bz2", "i.txt"),
+    ] {
+        assert_eq!(unpack(name).await.as_deref(), Ok(file), "{name}");
+        assert_eq!(read(file.into()), "content", "{name}");
+    }
+
+    let before = std::fs::read_dir(&home).unwrap().count();
+    assert_eq!(unpack("secret.zip").await, Err(extract::Failure::Password));
+    for name in ["cut.tar.gz", "cut.zip"] {
+        let failure = unpack(name).await.unwrap_err();
+        assert!(matches!(failure, extract::Failure::Other(_)), "{failure:?}");
+    }
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), before);
+    assert!(!home.join("pwned").exists());
+}
+
+/// Files and folders arrive complete, replace nothing and leave nothing behind when they fail or
+/// are stopped.
+async fn upload_files(world: &World, connection: &Connection) {
+    let there = world.folder.join("server/home/ubuntu/inbox");
+    let here = world.folder.join("outbox");
+    let content: Vec<u8> = (0..3_000_017u32)
+        .map(|n| (n.wrapping_mul(n) >> 5) as u8)
+        .collect();
+    std::fs::create_dir_all(there.join("locked")).unwrap();
+    std::fs::create_dir_all(here.join("site/deep/empty")).unwrap();
+    for (name, bytes) in [
+        ("big.tar.gz", content.as_slice()),
+        ("site/deep/żółć.bin", &content),
+        ("site/nothing", b""),
+    ] {
+        std::fs::write(here.join(name), bytes).unwrap();
+    }
+    let files = Files::open(connection).await.unwrap();
+    let send = async |name: &str, to: &str| {
+        let progress = Progress::default();
+        let to = format!("/home/ubuntu/{to}");
+        let result = upload(&files, &here.join(name), to.as_bytes(), 7, &progress).await;
+        let done = progress.done.into_inner();
+        result.map(|sent| (String::from_utf8(sent.path).unwrap(), sent.skipped, done))
+    };
+    let size = content.len() as u64;
+    for name in ["big.tar.gz", "big (2).tar.gz"] {
+        let expected = (format!("/home/ubuntu/inbox/{name}"), 0, size);
+        assert_eq!(send("big.tar.gz", "inbox").await, Ok(expected));
+        assert!(
+            std::fs::read(there.join(name)).unwrap() == content,
+            "{name} differs"
+        );
+    }
+    for name in ["site", "site (2)"] {
+        let expected = (format!("/home/ubuntu/inbox/{name}"), 0, size);
+        assert_eq!(send("site", "inbox").await, Ok(expected));
+        assert!(std::fs::read(there.join(name).join("deep/żółć.bin")).unwrap() == content);
+        assert!(there.join(name).join("deep/empty").is_dir());
+        assert!(there.join(name).join("nothing").is_file());
+    }
+
+    let denied = upload::Failure::Server(Problem::Denied);
+    assert_eq!(send("big.tar.gz", "inbox/locked").await, Err(denied));
+    let missing = send("missing", "inbox").await;
+    assert!(matches!(missing, Err(upload::Failure::Unreadable(_))));
+    let before = std::fs::read_dir(&there).unwrap().count();
+    let stopped =
+        tokio::time::timeout(std::time::Duration::from_millis(10), send("site", "inbox")).await;
+    assert!(stopped.is_err(), "too fast to stop");
+    let draft = upload::draft(&here.join("site"), b"/home/ubuntu/inbox", 7);
+    upload::discard(&files, &draft).await.unwrap();
+    assert_eq!(std::fs::read_dir(&there).unwrap().count(), before);
+}
+
+/// Saving keeps line ends, notices changes of others and needs the right to write.
+async fn edit_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/edit");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("it's.txt"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(home.join("binary"), b"a\0b").unwrap();
+    std::fs::write(home.join("big"), vec![b'x'; edit::LIMIT as usize + 1]).unwrap();
+    let files = Files::open(connection).await.unwrap();
+    let open =
+        async |name: &str| edit::open(&files, format!("/home/ubuntu/edit/{name}").as_bytes()).await;
+    assert_eq!(open("binary").await, Err(edit::NotOpened::NoText));
+    assert_eq!(open("big").await, Err(edit::NotOpened::TooBig));
+    let long = "żółw\n".repeat(130_000);
+    std::fs::write(home.join("long"), &long).unwrap();
+    assert!(open("long").await.unwrap().text == long, "content differs");
+    let text = open("it's.txt").await.unwrap();
+    assert_eq!(text.text, "one\ntwo\n");
+
+    let save = async |name: &str, text: &str, format, version| {
+        let path = format!("/home/ubuntu/edit/{name}");
+        let bytes = edit::encode(text, format);
+        edit::save(connection, path.as_bytes(), &bytes, version, &Rights::User).await
+    };
+    // Longer than one packet, and with everything a shell could misunderstand.
+    let new = format!("$(id) `id` 'x' \\n %s\n{}", "zażółć\n".repeat(20_000));
+    let version = save("it's.txt", &new, text.format, Some(&text.version))
+        .await
+        .unwrap();
+    let stored = std::fs::read_to_string(home.join("it's.txt")).unwrap();
+    assert_eq!(stored, new.replace('\n', "\r\n"));
+    assert_eq!(open("it's.txt").await.unwrap().version, version);
+
+    std::fs::write(home.join("it's.txt"), "of someone else").unwrap();
+    let result = save("it's.txt", "mine", text.format, Some(&version)).await;
+    assert_eq!(result, Err(NotSaved::Changed));
+    save("it's.txt", "", text.format, None).await.unwrap();
+    assert_eq!(std::fs::read(home.join("it's.txt")).unwrap(), b"");
+    std::fs::remove_file(home.join("it's.txt")).unwrap();
+    let result = save("it's.txt", "mine", text.format, Some(&version)).await;
+    assert_eq!(result, Err(NotSaved::Changed));
+    save("new.txt", "new", text.format, None).await.unwrap();
+    assert_eq!(std::fs::read(home.join("new.txt")).unwrap(), b"new");
+}
+
+async fn use_terminal(connection: &Connection) {
+    let (input, received) = tokio::sync::mpsc::unbounded_channel();
+    let shown = std::sync::Mutex::new(Vec::new());
+    let size = Size {
+        columns: 91,
+        lines: 23,
+    };
+    input.send(Input::Data(b"exit 3\r".to_vec())).ok();
+    let ended = terminal::run(connection, size, None, received, |part| {
+        shown.lock().unwrap().extend_from_slice(part);
+    });
+    assert_eq!(ended.await.unwrap(), Some(3));
+    let shown = String::from_utf8(shown.into_inner().unwrap()).unwrap();
+    assert!(shown.contains("welcome 91x23\r\n"), "{shown:?}");
+    // Giving up the input ends it as well.
+    let (input, received) = tokio::sync::mpsc::unbounded_channel();
+    drop(input);
+    let folder = Some(&b"/home/ubuntu"[..]);
+    let ended = terminal::run(connection, size, folder, received, |_| {});
+    assert_eq!(ended.await.unwrap(), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connecting() {
     let mut world = World::new();
@@ -253,6 +535,11 @@ async fn connecting() {
 
     list_files(&world, &connection).await;
     download_files(&world, &connection).await;
+    remove_files(&world, &connection).await;
+    extract_files(&world, &connection).await;
+    upload_files(&world, &connection).await;
+    edit_files(&world, &connection).await;
+    use_terminal(&connection).await;
 
     // The end of the connection is noticed.
     world.stop();
@@ -361,7 +648,13 @@ fn found_keys(world: &World, key: &Path) {
     assert_eq!(key_files::suggestions(), [ssh.join("id_ecdsa")]);
 
     let expected = ssh.join("id_ecdsa");
-    assert_eq!(key_files::shown_path(&expected), "~\\.ssh\\id_ecdsa");
+    if cfg!(windows) {
+        assert_eq!(key_files::shown_path(&expected), "~\\.ssh\\id_ecdsa");
+    } else {
+        assert_eq!(key_files::shown_path(&expected), "~/.ssh/id_ecdsa");
+        // The rest is about paths of Windows.
+        return;
+    }
     assert_eq!(key_files::typed_path("~\\.ssh\\id_ecdsa"), expected);
     // The file dialog opens beside the typed key, or beside the usual keys.
     assert_eq!(

@@ -1,15 +1,16 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod downloads;
 mod language;
 mod link;
+mod screen;
 mod shell;
 mod toasts;
 mod tree;
+mod work;
 
 use shell::Shell;
-use slint::ComponentHandle;
+use slint::{CloseRequestResponse, ComponentHandle};
 use std::cell::RefCell;
 
 slint::include_modules!();
@@ -31,7 +32,7 @@ fn main() -> Result<(), slint::PlatformError> {
     connect(&app);
     app.run()?;
     // Says goodbye to the server before the program ends.
-    with_shell(Shell::disconnect);
+    with_shell(Shell::close);
     SHELL.take();
     Ok(())
 }
@@ -46,7 +47,17 @@ fn connect(app: &App) {
         }
     });
 
+    // Closed by Windows, for example with Alt+F4.
+    app.window().on_close_requested(|| {
+        if with_shell(|s| s.may_quit()) {
+            CloseRequestResponse::HideWindow
+        } else {
+            CloseRequestResponse::KeepWindowShown
+        }
+    });
+
     let actions = app.global::<Actions>();
+    actions.on_may_quit(|| with_shell(|s| s.may_quit()));
     actions.on_choose_language(|place| with_shell(|s| s.choose_language(place as usize)));
     actions.on_choose_theme(|place| with_shell(|s| s.choose_theme(place as usize)));
     actions.on_toast_action(|id| with_shell(|s| s.toast_action(id)));
@@ -72,7 +83,56 @@ fn connect(app: &App) {
     actions.on_move_in_files(|key, page| with_shell(|s| s.move_in_files(key, page as usize)));
     actions.on_search_files(|text| with_shell(|s| s.search_files(&text)));
     actions.on_download_file(|id| with_shell(|s| s.download_file(id as u32)));
-    actions.on_cancel_download(|| with_shell(Shell::cancel_download));
+    actions.on_remove_file(|id| with_shell(|s| s.remove_file(id as u32)));
+    actions.on_extract_file(|id| with_shell(|s| s.extract_file(id as u32)));
+    actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
+    actions.on_cancel_work(|| with_shell(Shell::cancel_work));
+
+    actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));
+    actions.on_save_file(|text, anyway, admin, password| {
+        with_shell(|s| s.save_file(text.into(), anyway, admin, password.into()))
+    });
+    actions.on_save_and_go_on(|text| with_shell(|s| s.save_and_go_on(text.into())));
+    actions.on_drop_and_go_on(|| with_shell(Shell::drop_and_go_on));
+    actions.on_stay(|| with_shell(Shell::stay));
+    actions.on_reload_file(|| with_shell(Shell::reload_file));
+    actions.on_close_file(|| with_shell(Shell::close_file));
+    actions.on_find(|text, wanted, from, back| {
+        let found = shell::find(&text, &wanted, from.max(0) as usize, back);
+        found.map_or(Found { start: -1, end: -1 }, |(start, end)| Found {
+            start: start as i32,
+            end: end as i32,
+        })
+    });
+    actions.on_insert_tab(|text, start, end| {
+        let (start, end) = (start.max(0) as usize, end.max(0) as usize);
+        match (text.get(..start), text.get(end..)) {
+            (Some(before), Some(after)) => format!("{before}\t{after}").into(),
+            _ => text,
+        }
+    });
+    actions.on_count_lines(|text| text.matches('\n').count() as i32 + 1);
+    actions.on_line_numbers(|first, count| {
+        let numbers: String = (first..first + count)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        numbers.trim_end().into()
+    });
+
+    actions.on_new_terminal(|id| with_shell(|s| s.new_terminal(id as u32)));
+    actions.on_open_terminal(|id| with_shell(|s| s.open_terminal(id)));
+    actions.on_close_terminal(|id| with_shell(|s| s.close_terminal(id)));
+    actions.on_resize_terminal(|columns, lines| with_shell(|s| s.resize_terminal(columns, lines)));
+    actions.on_terminal_key(|key| with_shell(|s| s.terminal_key(key)));
+    actions.on_paste_in_terminal(|text| with_shell(|s| s.paste_in_terminal(&text)));
+    actions.on_scroll_terminal(|lines| with_shell(|s| s.scroll_terminal(lines)));
+    actions.on_page_terminal(|up| with_shell(|s| s.page_terminal(up)));
+    actions.on_select_in_terminal(|column, line, clicks| {
+        with_shell(|s| s.select_in_terminal(column, line, clicks))
+    });
+    actions.on_select_all_in_terminal(|| with_shell(Shell::select_all_in_terminal));
+    actions.on_take_selection(|| with_shell(Shell::take_selection).into());
+    actions.on_draw_terminal(|| with_shell(Shell::draw_terminal));
     actions.on_pick_downloads(|| with_shell(Shell::pick_downloads));
     actions.on_refresh_files(|| with_shell(Shell::refresh_files));
 }

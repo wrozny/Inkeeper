@@ -1,14 +1,16 @@
 import { Theme } from "theme.slint";
-import { State, Actions, Link } from "state.slint";
+import { State, Actions, Link, FileRow } from "state.slint";
 import { OpenMenu } from "menu.slint";
 import { TitleBar } from "titlebar.slint";
 import { DialogKind } from "dialog.slint";
 import { SettingsDialog } from "settings.slint";
 import { FirstServer, LinkStatus, ServerDialog, RemoveDialog } from "server.slint";
-import { FilesPane, FileDetails } from "files.slint";
+import { FilesPane, FileDetails, RemoveFileDialog } from "files.slint";
+import { Editor, UnsavedDialog } from "editor.slint";
+import { TerminalPanel } from "terminal.slint";
 import { Toasts } from "toasts.slint";
 
-export { State, Actions }
+export { State, Actions, Theme }
 
 export component App inherits Window {
     title: "Inkeeper";
@@ -24,6 +26,35 @@ export component App inherits Window {
     resize-border-width: root.maximized ? 0px : 5px;
 
     property <length> files-width: 300px;
+    property <length> terminal-height: 260px;
+    property <bool> terminal-open;
+
+    // A place in the window, for what is dragged over it from Windows.
+    public pure function file-at(x: length, y: length) -> int {
+        State.has-files && State.link == Link.connected ? files.file-at(x, y) : 0
+    }
+
+    function show-terminal() {
+        root.terminal-open = true;
+        if State.terminals.length == 0 && State.link == Link.connected {
+            Actions.new-terminal(0);
+        }
+        terminal.take-focus();
+    }
+    function toggle-terminal() {
+        if root.terminal-open {
+            root.terminal-open = false;
+            keys.focus();
+        } else {
+            root.show-terminal();
+        }
+    }
+
+    property <int> asks-unsaved: State.asks-unsaved;
+    changed asks-unsaved => { unsaved.show(); }
+    // The terminal gets its colours as values.
+    property <bool> dark: Theme.dark;
+    changed dark => { Actions.draw-terminal(); }
 
     property <int> theme: State.theme;
     changed theme => { Theme.choose(root.theme); }
@@ -54,6 +85,10 @@ export component App inherits Window {
     keys := FocusScope {
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            if event.text == "`" && event.modifiers.control && State.server.id != 0 {
+                root.toggle-terminal();
+                return accept;
+            }
             if event.text == Key.F5 && State.has-files {
                 Actions.refresh-files();
                 return accept;
@@ -76,13 +111,30 @@ export component App inherits Window {
                 open-dialog(kind) => { root.open-dialog(kind); }
                 minimize => { root.minimize(); }
                 toggle-maximized => { root.maximized = !root.maximized; }
-                close => { root.close(); }
+                close => {
+                    if Actions.may-quit() {
+                        root.close();
+                    }
+                }
+                terminal-open: root.terminal-open;
+                toggle-terminal => { root.toggle-terminal(); }
             }
-            // Files on the left, what is opened from them in the middle. The terminal will be a
-            // panel below the middle.
+            // Files on the left, what is opened from them in the middle, the terminal below it.
             HorizontalLayout {
                 vertical-stretch: 1;
-                if State.has-files: FilesPane { width: root.files-width; }
+                files := FilesPane {
+                    visible: State.has-files;
+                    width: State.has-files ? root.files-width : 0px;
+                    remove-requested(file) => {
+                        root.removed = file;
+                        remove-file.show();
+                    }
+                    terminal-requested(id) => {
+                        root.terminal-open = true;
+                        Actions.new-terminal(id);
+                        terminal.take-focus();
+                    }
+                }
                 if State.has-files: Rectangle {
                     width: 1px;
                     background: edge.has-hover || edge.pressed ? Theme.muted : Theme.border;
@@ -95,16 +147,51 @@ export component App inherits Window {
                         }
                     }
                 }
-                Rectangle {
+                middle := Rectangle {
                     horizontal-stretch: 1;
-                    if State.server.id == 0: FirstServer { }
-                    if State.server.id != 0 && State.link != Link.connected: LinkStatus {
-                        edit => {
-                            Actions.edit-server(State.server.id);
-                            root.open-dialog(DialogKind.server);
+                    // The most the terminal may take from what is above it.
+                    property <length> most: max(110px, self.height - 200px);
+                    VerticalLayout {
+                        // With a place of its own it does not size the window.
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if State.server.id == 0: FirstServer { }
+                            if State.server.id != 0 && State.link != Link.connected: LinkStatus {
+                                edit => {
+                                    Actions.edit-server(State.server.id);
+                                    root.open-dialog(DialogKind.server);
+                                }
+                            }
+                            if State.server.id != 0 && State.link == Link.connected && State.editor.id == 0: FileDetails { }
+                            // Only hidden without a connection, so that nothing typed is lost.
+                            if State.editor.id != 0: Editor {
+                                visible: State.link == Link.connected;
+                                property <string> typed: self.text;
+                                init => { root.typed = self.text; }
+                                changed typed => { root.typed = self.typed; }
+                            }
+                        }
+                        if root.terminal-open && State.server.id != 0: Rectangle {
+                            height: 1px;
+                            background: ledge.has-hover || ledge.pressed ? Theme.muted : Theme.border;
+                            ledge := TouchArea {
+                                y: -3px;
+                                height: 7px;
+                                mouse-cursor: MouseCursor.ns-resize;
+                                moved => {
+                                    root.terminal-height = min(middle.most, max(110px, root.terminal-height - self.mouse-y + self.pressed-y));
+                                }
+                            }
+                        }
+                        terminal := TerminalPanel {
+                            visible: root.terminal-open && State.server.id != 0;
+                            height: self.visible ? min(root.terminal-height, middle.most) : 0px;
+                            closed => { root.toggle-terminal(); }
                         }
                     }
-                    if State.server.id != 0 && State.link == Link.connected: FileDetails { }
                 }
             }
         }
@@ -124,6 +211,21 @@ export component App inherits Window {
     remove-server := RemoveDialog {
         width: root.width;
         height: root.height;
+    }
+
+    property <FileRow> removed;
+    remove-file := RemoveFileDialog {
+        width: root.width;
+        height: root.height;
+        file: root.removed;
+        path: State.file.path;
+    }
+    // What stands in the editor right now.
+    property <string> typed;
+    unsaved := UnsavedDialog {
+        width: root.width;
+        height: root.height;
+        text: root.typed;
     }
 
     if !root.maximized: Rectangle {

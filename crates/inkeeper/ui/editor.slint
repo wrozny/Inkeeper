@@ -1,0 +1,427 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Field, Heading, Icon, IconButton, Label, Muted, TextButton } from "controls.slint";
+import { Dialog } from "dialog.slint";
+import { State, Actions, EditorInfo, Found, Link, SaveProblem } from "state.slint";
+
+// Why the text is not on the server yet, and what can be done about it.
+component SaveBar inherits Rectangle {
+    // Save over changes of others, and as administrator with a password.
+    callback save(bool, bool, string);
+    property <SaveProblem> problem: State.save-problem;
+    property <bool> asks-password: root.problem == SaveProblem.password-needed || root.problem == SaveProblem.password-wrong;
+    property <string> text: root.problem == SaveProblem.changed
+            ? @tr("Not saved: the file on the server was changed or deleted after you opened it.")
+        : root.problem == SaveProblem.denied ? @tr("Not saved: your user may not write to this file.")
+        : root.problem == SaveProblem.password-needed ? @tr("Not saved yet: the server asks for the password of your user.")
+        : root.problem == SaveProblem.password-wrong ? @tr("Not saved: wrong password.")
+        : root.problem == SaveProblem.no-admin ? @tr("Not saved: your user has no administrator rights on this server.")
+        : root.problem == SaveProblem.disk-full ? @tr("Not saved: the disk of the server is full.")
+        : root.problem == SaveProblem.gone ? @tr("Not saved: there is no connection. Your text stays here.")
+        : @tr("Not saved: {}", State.save-reason);
+
+    function send() {
+        if password.text != "" {
+            root.save(false, true, password.text);
+            password.text = "";
+        }
+    }
+
+    background: Theme.card;
+    accessible-role: groupbox;
+    accessible-label: root.text;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 16px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: @image-url("icons/attention.svg");
+                colorize: Theme.error;
+            }
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: root.text;
+            wrap: word-wrap;
+            min-height: Theme.control;
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                password := Field {
+                    // Kept as an element, so that what is typed survives a wrong attempt.
+                    visible: root.asks-password;
+                    width: root.asks-password ? 180px : 0px;
+                    label: @tr("Password on the server");
+                    placeholder: @tr("Password on the server");
+                    secret: true;
+                    accepted => { root.send(); }
+                }
+                if root.asks-password: TextButton {
+                    label: @tr("Save");
+                    main: true;
+                    clicked => { root.send(); }
+                }
+                if root.problem == SaveProblem.changed: TextButton {
+                    label: @tr("Open again");
+                    clicked => { Actions.reload-file(); }
+                }
+                if root.problem == SaveProblem.changed: TextButton {
+                    label: @tr("Save anyway");
+                    danger: true;
+                    clicked => { root.save(true, false, ""); }
+                }
+                if root.problem == SaveProblem.denied: TextButton {
+                    label: @tr("Save as administrator");
+                    main: true;
+                    clicked => { root.save(false, true, ""); }
+                }
+                if root.problem == SaveProblem.disk-full || root.problem == SaveProblem.gone || root.problem == SaveProblem.other: TextButton {
+                    label: @tr("Try again");
+                    clicked => { root.save(false, false, ""); }
+                }
+            }
+        }
+    }
+    property <bool> asks: root.asks-password;
+    changed asks => {
+        if root.asks {
+            password.focus();
+        }
+    }
+    init => {
+        if root.asks-password {
+            password.focus();
+        }
+    }
+}
+
+component FindBar inherits Rectangle {
+    callback find(string, bool);
+    callback closed();
+    in property <bool> missing;
+    public function start() {
+        field.focus();
+    }
+    background: Theme.panel;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+        HorizontalLayout {
+            padding: 6px;
+            padding-left: 16px;
+            spacing: 6px;
+            field := Field {
+                width: 260px;
+                label: @tr("Find in this file");
+                placeholder: @tr("Find in this file");
+                invalid: root.missing;
+                accepted => { root.find(self.text, false); }
+                init => { self.focus(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("Previous");
+                    icon: @image-url("icons/arrow-up.svg");
+                    clicked => { root.find(field.text, true); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("Next (Enter)");
+                    icon: @image-url("icons/arrow-down.svg");
+                    clicked => { root.find(field.text, false); }
+                }
+            }
+            Muted {
+                horizontal-stretch: 1;
+                text: root.missing ? @tr("Not found") : "";
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("Close search");
+                    icon: @image-url("icons/close.svg");
+                    clicked => { root.closed(); }
+                }
+            }
+        }
+    }
+}
+
+// A text file of the server. Saving is a decision here: programs on the server may read it at once.
+export component Editor inherits Rectangle {
+    out property <string> text: input.text;
+    background: Theme.field;
+    property <bool> finding;
+    property <bool> missing;
+    property <int> at;
+    property <int> lines: Actions.count-lines(input.text);
+
+    public function start() {
+        input.focus();
+    }
+    public function save(anyway: bool, admin: bool, password: string) {
+        if State.editor-changed || anyway || State.save-problem != SaveProblem.none {
+            Actions.save-file(input.text, anyway, admin, password);
+        }
+    }
+    function load() {
+        input.text = State.editor-text;
+        input.set-selection-offsets(0, 0);
+        scroll.content-x = 0;
+        scroll.content-y = 0;
+        root.finding = false;
+        root.missing = false;
+        input.focus();
+    }
+    function compare() {
+        State.editor-changed = input.text != State.editor-text;
+    }
+
+    property <int> id: State.editor.id;
+    changed id => {
+        if root.id != 0 {
+            root.load();
+        }
+    }
+    // What was typed during a save is still to be saved.
+    property <string> stored: State.editor-text;
+    changed stored => { root.compare(); }
+    init => { root.load(); }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
+                if event.text == "s" {
+                    root.save(false, false, "");
+                    return accept;
+                }
+                if event.text == "f" {
+                    if root.finding {
+                        find-focus.asked += 1;
+                    }
+                    root.finding = true;
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: 40px;
+                background: Theme.panel;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Heading {
+                        text: State.editor.name;
+                        overflow: elide;
+                        max-width: 320px;
+                    }
+                    Muted {
+                        horizontal-stretch: 1;
+                        text: State.saving ? @tr("Saving…") : State.editor-changed ? @tr("Not saved") : State.editor.path;
+                        overflow: elide;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            label: @tr("Find (Ctrl+F)");
+                            icon: @image-url("icons/search.svg");
+                            selected: root.finding;
+                            clicked => { root.finding = !root.finding; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            height: 28px;
+                            label: @tr("Save");
+                            main: true;
+                            enabled: State.editor-changed && !State.saving;
+                            clicked => { root.save(false, false, ""); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            label: @tr("Close file");
+                            icon: @image-url("icons/close.svg");
+                            clicked => { Actions.close-file(); }
+                        }
+                    }
+                }
+            }
+            if State.save-problem != SaveProblem.none: SaveBar {
+                save(anyway, admin, password) => { root.save(anyway, admin, password); }
+            }
+            find-focus := Rectangle {
+                property <int> asked;
+                height: root.finding ? 44px : 0px;
+                if root.finding: bar := FindBar {
+                    missing: root.missing;
+                    property <int> asked: find-focus.asked;
+                    changed asked => { self.start(); }
+                    closed => {
+                        root.finding = false;
+                        input.focus();
+                    }
+                    find(wanted, back) => {
+                        // From the end of the last hit, or before its start.
+                        find-focus.found = Actions.find(input.text, wanted, back
+                            ? min(input.cursor-position-byte-offset, input.anchor-position-byte-offset)
+                            : max(input.cursor-position-byte-offset, input.anchor-position-byte-offset), back);
+                        root.missing = find-focus.found.start < 0 && wanted != "";
+                        if find-focus.found.start >= 0 {
+                            input.set-selection-offsets(find-focus.found.start, find-focus.found.end);
+                        }
+                    }
+                }
+                property <Found> found;
+            }
+            scroll := ScrollView {
+                vertical-stretch: 1;
+                content-width: max(self.visible-width, numbers.width + input.preferred-width + 60px);
+                content-height: max(self.visible-height, input.preferred-height + 24px);
+                // A click below the text goes to its end.
+                TouchArea {
+                    mouse-cursor: MouseCursor.text;
+                    clicked => { input.focus(); }
+                }
+                widest := Text {
+                    visible: false;
+                    text: root.lines;
+                    font-family: Theme.mono;
+                    font-size: Theme.body;
+                }
+                // Only those in sight, because laying out all of them again with every key takes long.
+                numbers := Text {
+                    property <length> line: input.preferred-height / root.lines;
+                    property <int> first: clamp(floor((-scroll.content-y - 8px) / self.line), 0, root.lines - 1);
+                    x: 0px;
+                    y: 8px + self.first * self.line;
+                    width: widest.preferred-width + 28px;
+                    text: Actions.line-numbers(self.first + 1,
+                        min(root.lines - self.first, ceil(scroll.visible-height / self.line) + 2));
+                    horizontal-alignment: right;
+                    color: Theme.muted;
+                    font-family: Theme.mono;
+                    font-size: Theme.body;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    x: numbers.width + 16px;
+                    y: 8px;
+                    width: scroll.content-width - self.x;
+                    height: max(self.preferred-height, scroll.visible-height - 16px);
+                    single-line: false;
+                    wrap: no-wrap;
+                    color: Theme.text;
+                    font-family: Theme.mono;
+                    font-size: Theme.body;
+                    selection-background-color: Theme.chosen;
+                    selection-foreground-color: Theme.text;
+                    accessible-role: text-input;
+                    accessible-label: @tr("Content of {}", State.editor.name);
+                    accessible-value: self.text;
+                    edited => { root.compare(); }
+                    key-pressed(event) => {
+                        // Tab indents. Shift+Tab still leaves the text, so that the keyboard is not trapped.
+                        if event.text == Key.Tab && !event.modifiers.control && !event.modifiers.shift {
+                            root.at = min(self.cursor-position-byte-offset, self.anchor-position-byte-offset);
+                            self.text = Actions.insert-tab(self.text, root.at,
+                                max(self.cursor-position-byte-offset, self.anchor-position-byte-offset));
+                            self.set-selection-offsets(root.at + 1, root.at + 1);
+                            root.compare();
+                            return accept;
+                        }
+                        reject
+                    }
+                    cursor-position-changed(at) => {
+                        if at.y + self.y + scroll.content-y < 8px {
+                            scroll.content-y = min(0px, 8px - at.y - self.y);
+                        } else if at.y + self.y + 26px + scroll.content-y > scroll.visible-height {
+                            scroll.content-y = scroll.visible-height - at.y - self.y - 26px;
+                        }
+                        if at.x + self.x + scroll.content-x < self.x + 8px {
+                            scroll.content-x = min(0px, 8px - at.x);
+                        } else if at.x + self.x + 24px + scroll.content-x > scroll.visible-width {
+                            scroll.content-x = scroll.visible-width - at.x - self.x - 24px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A text would be lost: when another file is opened, the editor or the window is closed.
+export component UnsavedDialog inherits Dialog {
+    in property <string> text;
+    property <bool> answered;
+    title: @tr("Save the changes?");
+    card-width: 440px;
+    Label {
+        text: @tr("“{}” has changes that are not on the server yet.", State.editor.name);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => {
+                Actions.stay();
+                root.close();
+            }
+        }
+        TextButton {
+            label: @tr("Do not save");
+            danger: true;
+            clicked => {
+                root.close();
+                Actions.drop-and-go-on();
+            }
+        }
+        TextButton {
+            label: @tr("Save");
+            main: true;
+            clicked => {
+                root.close();
+                Actions.save-and-go-on(root.text);
+            }
+        }
+    }
+}

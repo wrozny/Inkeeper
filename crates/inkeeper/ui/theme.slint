@@ -38,6 +38,19 @@ export global Theme {
     out property <color> info: dark ? #78aef5 : #2466c2;
     out property <color> good: dark ? #7ccf9b : #1f7a45;
 
+    // Text that is chosen, solid because it covers coloured paper in the terminal.
+    out property <color> chosen: dark ? #3d4350 : #cfd6e4;
+    // The sixteen colours programs in a terminal choose from: black, red, green, yellow, blue, magenta,
+    // cyan, white, and all of them again but brighter. On the light theme the light ones are darker,
+    // so that they can still be read.
+    out property <[color]> terminal: dark
+        ? [#3b3e46, #f07178, #8fcf8f, #e6c35c, #78aef5, #c89bf0, #6fcbd6, #d5d6dc,
+           #8b8e9a, #ff8f95, #a8e3a8, #f7d774, #9cc4ff, #dab6ff, #92e0ea, #ffffff]
+        : [#1b1c20, #b0272f, #1f7a45, #7d5d00, #2466c2, #8a3fb0, #0f7280, #5a5c67,
+           #5a5c67, #c9323b, #267f4b, #866300, #2b6fd0, #9a4cc2, #147a89, #1b1c20];
+    // Every letter as wide as the others, for code and terminals.
+    out property <string> mono: Platform.os == OperatingSystemType.windows ? "Consolas" : "DejaVu Sans Mono";
+
     out property <length> radius: 8px;
     out property <length> control: 32px;
     out property <length> row: 28px;

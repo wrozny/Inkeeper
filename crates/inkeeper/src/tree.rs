@@ -4,7 +4,10 @@
 //! thousand files costs one list of numbers.
 
 use crate::{FileKind, FileMove, FileRow};
-use inkeeper_core::files::{self, Entry, Problem};
+use inkeeper_core::{
+    extract::is_archive,
+    files::{self, Entry, Problem},
+};
 use slint::{Model, ModelNotify, ModelTracker};
 use std::{
     cell::RefCell,
@@ -109,6 +112,11 @@ impl Inner {
         }
     }
 
+    /// The first place at the top is the home folder.
+    fn home(&self) -> Vec<u8> {
+        self.top.first().map_or(Vec::new(), |id| self.path(*id))
+    }
+
     /// The lines below an open folder.
     fn lines_below(&self, id: u32, lines: &mut Vec<Line>) {
         let Some(node) = self.nodes.get(&id).filter(|node| node.open) else {
@@ -178,6 +186,9 @@ impl Inner {
             link: entry.link,
             // The whole server is no download, and a device has no content.
             can_download: !entry.special && entry.name != b"/",
+            can_remove: node.parent != 0 && !files::is_protected(&self.path(id), &self.home()),
+            can_edit: !entry.folder && !entry.special,
+            archive: !entry.folder && !entry.special && is_archive(&entry.name),
             hidden: entry.name.starts_with(b".") && node.parent != 0,
         }
     }
@@ -411,6 +422,27 @@ impl Tree {
         let inner = self.inner.borrow();
         let entry = inner.nodes.get(&id)?.entry.clone();
         Some((inner.path(id), entry))
+    }
+
+    /// The folder itself, or the one a file is in.
+    pub fn folder_of(&self, id: u32) -> Option<u32> {
+        let inner = self.inner.borrow();
+        let node = inner.nodes.get(&id)?;
+        Some(if node.entry.folder { id } else { node.parent })
+    }
+
+    /// Opens a folder without reading it, for those who are about to do so anyway.
+    pub fn open(&self, id: u32) {
+        let opened = match self.inner.borrow_mut().nodes.get_mut(&id) {
+            Some(node) if node.entry.folder && !node.open => {
+                node.open = true;
+                true
+            }
+            _ => false,
+        };
+        if opened {
+            self.update(id, &HashSet::new());
+        }
     }
 
     /// The file a key leads to, and whether its folder has to be opened or closed instead.

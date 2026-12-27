@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Label, Muted, Icon, Pressable } from "controls.slint";
+import { Label, Muted, Icon, IconButton, Pressable } from "controls.slint";
 import { Menu, MenuItem, MenuSeparator } from "menu.slint";
 import { DialogKind } from "dialog.slint";
 import { State, Actions, Link, Problem } from "state.slint";
@@ -20,6 +20,8 @@ export component TitleBar inherits Rectangle {
     callback open-dialog(DialogKind);
     callback minimize();
     callback toggle-maximized();
+    in property <bool> terminal-open;
+    callback toggle-terminal();
     callback close();
 
     background: Theme.panel;
@@ -167,6 +169,16 @@ export component TitleBar inherits Rectangle {
             }
         }
         Rectangle { horizontal-stretch: 1; }
+        if root.has-server: VerticalLayout {
+            alignment: center;
+            padding-right: 8px;
+            IconButton {
+                label: @tr("Terminal (Ctrl+`)");
+                icon: @image-url("icons/terminal.svg");
+                selected: root.terminal-open;
+                clicked => { root.toggle-terminal(); }
+            }
+        }
         WindowButton {
             label: @tr("Minimize");
             icon: @image-url("icons/minimize.svg");

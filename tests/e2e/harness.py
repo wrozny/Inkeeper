@@ -14,9 +14,10 @@ import threading
 import time
 import zlib
 
+EXE = ".exe" if os.name == "nt" else ""
 REPO = pathlib.Path(__file__).resolve().parents[2]
-GUI = pathlib.Path(os.environ.get("INKEEPER_GUI", REPO / "target" / "debug" / "inkeeper.exe"))
-SERVER = pathlib.Path(os.environ.get("INKEEPER_TEST_SERVER", REPO / "target" / "debug" / "test-server.exe"))
+GUI = pathlib.Path(os.environ.get("INKEEPER_GUI", REPO / "target" / "debug" / f"inkeeper{EXE}"))
+SERVER = pathlib.Path(os.environ.get("INKEEPER_TEST_SERVER", REPO / "target" / "debug" / f"test-server{EXE}"))
 CASES = {}
 
 
@@ -117,6 +118,7 @@ class Window:
         extra = {
             "INKEEPER_HOME": str(env.home),
             "USERPROFILE": str(env.path),
+            "HOME": str(env.path),
             # Windows would name the real one.
             "INKEEPER_DOWNLOADS": str(env.path / "Downloads"),
             "SLINT_MCP_PORT": str(self._port),
