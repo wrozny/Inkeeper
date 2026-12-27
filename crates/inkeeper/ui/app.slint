@@ -1,11 +1,13 @@
 import { Theme } from "theme.slint";
-import { State, Actions, Link, FileRow } from "state.slint";
+import { State, Actions, Link, FileRow, NameKind } from "state.slint";
 import { OpenMenu } from "menu.slint";
 import { TitleBar } from "titlebar.slint";
 import { DialogKind } from "dialog.slint";
 import { SettingsDialog } from "settings.slint";
 import { FirstServer, LinkStatus, ServerDialog, RemoveDialog } from "server.slint";
-import { FilesPane, FileDetails, RemoveFileDialog } from "files.slint";
+import { FilesPane, FileDetails, AfterMenu, Drag } from "files.slint";
+import { ArchiveDialog, DropDialog, InstallDialog, NameDialog, RemoveFileDialog } from "file-dialogs.slint";
+import { Label } from "controls.slint";
 import { Editor, UnsavedDialog } from "editor.slint";
 import { TerminalPanel } from "terminal.slint";
 import { Toasts } from "toasts.slint";
@@ -61,10 +63,52 @@ export component App inherits Window {
 
     init => {
         Theme.choose(root.theme);
-        OpenMenu.max-height = root.height - 16px;
+        root.resized();
     }
-    changed width => { root.files-width = min(root.files-width, root.width - 360px); }
-    changed height => { OpenMenu.max-height = root.height - 16px; }
+    function resized() {
+        // A minimized window has no size.
+        if root.width <= 0px || root.height <= 0px {
+            return;
+        }
+        root.files-width = min(root.files-width, root.width - 360px);
+        OpenMenu.max-height = root.height - 16px;
+        OpenMenu.window-width = root.width;
+        Drag.window-width = root.width;
+        Drag.window-height = root.height;
+    }
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
+
+    property <int> asks-drop: State.asks-drop;
+    changed asks-drop => { drop.show(); }
+    // A closed dialog is an answer as well.
+    property <bool> drop-open: drop.is-open;
+    changed drop-open => {
+        if !root.drop-open {
+            Actions.answer-drop(false, false);
+        }
+    }
+    property <bool> archive-open: archive.is-open;
+    changed archive-open => {
+        if !root.archive-open {
+            Actions.stop-looking();
+        }
+    }
+    property <int> asks-install: State.asks-install;
+    changed asks-install => { install.show(); }
+    property <bool> looks-into: State.looks-into;
+    changed looks-into => {
+        if root.looks-into {
+            archive.show();
+        } else {
+            archive.close();
+        }
+    }
+    function ask-name(kind: NameKind, file: FileRow) {
+        root.asked = file;
+        root.name-kind = kind;
+        name.show();
+    }
 
     // Handled in Rust: setting `minimized` here is lost while a button fades, because Slint
     // applies it later and by then has taken the state of the window from Windows again.
@@ -125,14 +169,23 @@ export component App inherits Window {
                 files := FilesPane {
                     visible: State.has-files;
                     width: State.has-files ? root.files-width : 0px;
-                    remove-requested(file) => {
-                        root.removed = file;
-                        remove-file.show();
-                    }
-                    terminal-requested(id) => {
-                        root.terminal-open = true;
-                        Actions.new-terminal(id);
-                        terminal.take-focus();
+                    requested(what, file) => {
+                        if what == AfterMenu.remove {
+                            root.asked = file;
+                            remove-file.show();
+                        } else if what == AfterMenu.terminal {
+                            root.terminal-open = true;
+                            Actions.new-terminal(file.id);
+                            terminal.take-focus();
+                        } else if what == AfterMenu.new-file {
+                            root.ask-name(NameKind.new-file, file);
+                        } else if what == AfterMenu.new-folder {
+                            root.ask-name(NameKind.new-folder, file);
+                        } else if what == AfterMenu.rename {
+                            root.ask-name(NameKind.rename, file);
+                        } else if what == AfterMenu.unpack {
+                            root.ask-name(NameKind.unpack, file);
+                        }
                     }
                 }
                 if State.has-files: Rectangle {
@@ -199,6 +252,25 @@ export component App inherits Window {
 
     Toasts { }
 
+    // What is dragged, beside the pointer.
+    if Drag.active: Rectangle {
+        x: Drag.x + 14px;
+        y: Drag.y + 8px;
+        width: min(260px, dragged.preferred-width + 20px);
+        height: Theme.row;
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.border;
+        dragged := Label {
+            x: 10px;
+            width: parent.width - 20px;
+            text: Drag.name;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
     settings := SettingsDialog {
         width: root.width;
         height: root.height;
@@ -213,12 +285,33 @@ export component App inherits Window {
         height: root.height;
     }
 
-    property <FileRow> removed;
+    // The file a dialog is about.
+    property <FileRow> asked;
     remove-file := RemoveFileDialog {
         width: root.width;
         height: root.height;
-        file: root.removed;
+        file: root.asked;
         path: State.file.path;
+    }
+    property <NameKind> name-kind;
+    name := NameDialog {
+        width: root.width;
+        height: root.height;
+        kind: root.name-kind;
+        file: root.asked;
+        folder: Actions.folder-of(State.file.path);
+    }
+    drop := DropDialog {
+        width: root.width;
+        height: root.height;
+    }
+    install := InstallDialog {
+        width: root.width;
+        height: root.height;
+    }
+    archive := ArchiveDialog {
+        width: root.width;
+        height: root.height;
     }
     // What stands in the editor right now.
     property <string> typed;

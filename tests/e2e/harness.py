@@ -226,6 +226,14 @@ class Window:
         element = self.wait(lambda: self.all(label, role)[0])
         self.tool("click_element", elementHandle=element["handle"], **how)
 
+    def drag(self, label, onto):
+        """Drags a file of the tree onto another one."""
+        element = self.wait(lambda: self.all(label, "ListItem")[0])
+        target = self.wait(lambda: self.all(onto, "ListItem")[0])
+        place, size = target["absolutePosition"], target["size"]
+        middle = {"x": place.get("x", 0) + size["width"] / 2, "y": place.get("y", 0) + size["height"] / 2}
+        self.tool("drag_element", elementHandle=element["handle"], target=middle)
+
     def choose(self, label, option):
         """Picks an option of a drop-down list."""
         self.click(label, "Combobox")

@@ -1,5 +1,7 @@
 //! What the window shows, and what happens when the user does something. Lives on the UI thread.
 
+mod arrange;
+mod drops;
 mod editor;
 mod jobs;
 mod terminals;
@@ -13,12 +15,13 @@ use crate::{
     toasts::Toasts,
     tree::{self, Tree, Wanted},
     with_shell,
-    work::{self, Work},
+    work::{self, Then, Work},
 };
 use editor::Next;
 use inkeeper_core::{
     PublicKey, agents,
     connection::{Connection, Failure},
+    extract::is_archive,
     files::{Files, Problem as FilesProblem},
     host_keys, key_files,
     servers::{self, Access, Server, Servers},
@@ -60,6 +63,13 @@ pub struct Shell {
     progress: Timer,
     editor: editor::Editor,
     terminals: terminals::Terminals,
+    /// What was dropped and waits for an answer.
+    question: Option<drops::Question>,
+    /// What was made on the server and is chosen once the tree has it.
+    awaited: Option<Vec<u8>>,
+    look: Option<arrange::Look>,
+    /// A program the user may want to install, and what for.
+    install: Option<(String, Then)>,
     /// Kept in memory only, so that a lost connection comes back without asking again.
     passphrases: HashMap<u32, String>,
     /// The key the server has shown and the user has not confirmed yet.
@@ -124,6 +134,10 @@ impl Shell {
             progress: Timer::default(),
             editor: editor::Editor::default(),
             terminals: terminals::Terminals::default(),
+            question: None,
+            awaited: None,
+            look: None,
+            install: None,
             passphrases: HashMap::new(),
             shown_key: None,
             countdown: Timer::default(),
@@ -141,6 +155,11 @@ impl Shell {
         shell
     }
 
+    #[cfg(windows)]
+    pub fn app(&self) -> Option<App> {
+        self.app.upgrade()
+    }
+
     fn state(&self, show: impl FnOnce(State<'_>)) {
         if let Some(app) = self.app.upgrade() {
             show(State::get(&app));
@@ -156,6 +175,11 @@ impl Shell {
 
     pub fn choose_theme(&mut self, place: usize) {
         self.settings.theme = THEMES[place].into();
+        self.settings_changed();
+    }
+
+    pub fn choose_asking(&mut self, asks: bool) {
+        self.settings.drop_without_asking = !asks;
         self.settings_changed();
     }
 
@@ -219,6 +243,7 @@ impl Shell {
         self.state(|state| {
             state.set_language(language.map_or(-1, |place| place as i32));
             state.set_theme(theme.unwrap_or(0) as i32);
+            state.set_asks_before_drop(!self.settings.drop_without_asking);
             state.set_downloads_folder(key_files::shown_path(&self.downloads_folder()).into());
         });
     }
@@ -537,12 +562,15 @@ impl Shell {
             Event::Worked(number, outcome) => self.worked(number, outcome),
             Event::Opened(path, result) => self.file_opened(path, result),
             Event::Saved(result) => self.file_saved(result),
+            Event::Changed(changed) => self.changed(changed),
+            Event::Looked(path, result) => self.looked(path, result),
             Event::Files(result) => self.files_opened(result),
             Event::Listed(id, asked, result) => {
                 if let Err(FilesProblem::Gone(_)) = result {
                     self.files = None;
                 }
                 self.tree.listed(id, asked, result);
+                self.show_awaited();
                 self.show_files();
             }
         }
@@ -612,16 +640,28 @@ impl Shell {
     }
 
     pub fn select_row(&mut self) -> i32 {
-        self.tree
-            .selected()
-            .map_or(-1, |about| self.tree.select(about.id))
+        self.tree.selected_row()
     }
 
-    /// Returns the row that has to be in sight.
-    pub fn move_in_files(&mut self, key: FileMove, page: usize) -> i32 {
+    /// Chooses a file in addition to others: all up to it, or only this one.
+    pub fn select_more(&mut self, id: u32, range: bool) -> i32 {
+        let row = if range {
+            self.tree.select_to(id)
+        } else {
+            self.tree.select_also(id)
+        };
+        self.show_files();
+        row
+    }
+
+    /// Returns the row that has to be in sight. `more` keeps what was chosen before.
+    pub fn move_in_files(&mut self, key: FileMove, page: usize, more: bool) -> i32 {
         let Some((id, toggles)) = self.tree.target(key, page) else {
             return -1;
         };
+        if more && !toggles {
+            return self.select_more(id, true);
+        }
         if toggles {
             self.toggle_folder(id);
         }
@@ -640,6 +680,10 @@ impl Shell {
             self.toasts.show(ToastKind::WorkStopped, "");
         }
         self.show_work();
+        self.stop_looking();
+        self.question = None;
+        self.awaited = None;
+        self.install = None;
         self.close_terminals();
         self.tree.clear();
         self.state(|state| state.set_files_problem("".into()));
@@ -664,7 +708,10 @@ impl Shell {
                     tree::size(entry.size).into()
                 },
                 modified: modified.unwrap_or_default().into(),
-                can_edit: !entry.folder && !entry.special,
+                can_edit: tree::can_edit(&entry),
+                archive: !entry.folder && !entry.special && is_archive(&entry.name),
+                // Those of a chosen folder go with it, but only what the user sees is counted.
+                count: self.tree.targets(about.id).len() as i32,
             }
         });
         let connected = self.connection.is_some();

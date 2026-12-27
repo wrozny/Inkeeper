@@ -7,7 +7,7 @@ Minimalistic app for controlling your servers via SSH. Native Rust with [Slint](
 - **Your keys stay where they are.** Inkeeper stores only the path of a private key, and never its passphrase.
 - **It knows your servers.** The first connection shows the fingerprint of the server. If another one answers later, Inkeeper stops and warns you.
 - **It reconnects by itself**, at the start and after the network was gone.
-- **Files like on your own computer.** Browse, download, delete and unpack, and drag files between Windows and the server.
+- **Files like on your own computer.** Browse, create, rename, move and delete, several at once. Pack and unpack archives, and look into them. Drag files between Windows and the server; a folder travels as a zip.
 - **An editor and terminals in the same window.** The editor notices when somebody else has changed the file, and saves system files through `sudo`.
 - **Agents only where you allow it.** Per server you choose between nothing, only reading and everything.
 

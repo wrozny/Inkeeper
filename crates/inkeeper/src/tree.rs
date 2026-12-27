@@ -5,7 +5,8 @@
 
 use crate::{FileKind, FileMove, FileRow};
 use inkeeper_core::{
-    extract::is_archive,
+    arrange::is_inside,
+    extract::{is_archive, own_folder},
     files::{self, Entry, Problem},
 };
 use slint::{Model, ModelNotify, ModelTracker};
@@ -38,7 +39,12 @@ struct Inner {
     nodes: HashMap<u32, Node>,
     top: Vec<u32>,
     lines: Vec<Line>,
+    /// The one the keys move and the menu is for.
     selected: u32,
+    /// All that are chosen, usually only that one.
+    chosen: HashSet<u32>,
+    /// Where a row of chosen ones begins.
+    anchor: u32,
     last_id: u32,
     last_asked: u64,
 }
@@ -80,6 +86,11 @@ pub fn size(bytes: u64) -> String {
     format!("{size} {unit}")
 }
 
+/// Whether it could be a text. An archive never is.
+pub fn can_edit(entry: &Entry) -> bool {
+    !entry.folder && !entry.special && !is_archive(&entry.name)
+}
+
 impl Inner {
     fn add(&mut self, parent: u32, depth: i32, entry: Entry) -> u32 {
         self.last_id += 1;
@@ -115,6 +126,17 @@ impl Inner {
     /// The first place at the top is the home folder.
     fn home(&self) -> Vec<u8> {
         self.top.first().map_or(Vec::new(), |id| self.path(*id))
+    }
+
+    fn choose_only(&mut self, id: u32) {
+        self.selected = id;
+        self.anchor = id;
+        self.chosen = HashSet::from([id]);
+    }
+
+    fn can_remove(&self, id: u32) -> bool {
+        let is_inside = self.nodes.get(&id).is_some_and(|node| node.parent != 0);
+        is_inside && !files::is_protected(&self.path(id), &self.home())
     }
 
     /// The lines below an open folder.
@@ -186,9 +208,14 @@ impl Inner {
             link: entry.link,
             // The whole server is no download, and a device has no content.
             can_download: !entry.special && entry.name != b"/",
-            can_remove: node.parent != 0 && !files::is_protected(&self.path(id), &self.home()),
-            can_edit: !entry.folder && !entry.special,
+            can_remove: self.can_remove(id),
+            can_edit: can_edit(entry),
             archive: !entry.folder && !entry.special && is_archive(&entry.name),
+            own_folder: (own_folder(&entry.name).filter(|_| !entry.folder))
+                .map(readable)
+                .unwrap_or_default()
+                .into(),
+            chosen: self.chosen.contains(&id),
             hidden: entry.name.starts_with(b".") && node.parent != 0,
         }
     }
@@ -221,7 +248,7 @@ impl Tree {
             }
             let first = inner.top[0];
             inner.nodes.get_mut(&first).expect("just added").open = true;
-            inner.selected = first;
+            inner.choose_only(first);
             let mut lines = Vec::new();
             for id in &inner.top {
                 lines.push(Line::File(*id));
@@ -259,6 +286,21 @@ impl Tree {
             }
         };
         self.update(id, &HashSet::new());
+        // What cannot be seen any more must not be deleted together with what can.
+        let mut inner = self.inner.borrow_mut();
+        let Inner {
+            chosen,
+            lines,
+            selected,
+            ..
+        } = &mut *inner;
+        let mut hidden = chosen.clone();
+        for line in lines.iter() {
+            if let Line::File(id) = line {
+                hidden.remove(id);
+            }
+        }
+        chosen.retain(|id| id == selected || !hidden.contains(id));
         wanted
     }
 
@@ -335,7 +377,12 @@ impl Tree {
             // The one that was chosen is gone: its folder is the closest that is left.
             if inner.selected != 0 && !inner.nodes.contains_key(&inner.selected) {
                 inner.selected = id;
+                inner.anchor = id;
+                inner.chosen.insert(id);
+                changed.insert(id);
             }
+            let Inner { chosen, nodes, .. } = &mut *inner;
+            chosen.retain(|id| nodes.contains_key(id));
             if let Some(node) = inner.nodes.get_mut(&id) {
                 node.children = (!failed).then_some(children);
                 if !failed {
@@ -396,14 +443,116 @@ impl Tree {
 
     // The chosen file
 
-    /// Chooses a file and tells its row.
+    /// Chooses only this file and tells its row.
     pub fn select(&self, id: u32) -> i32 {
-        let mut inner = self.inner.borrow_mut();
-        let Some(place) = inner.place(id) else {
-            return -1;
+        self.change_choice(id, |inner, _| inner.choose_only(id))
+    }
+
+    /// Chooses everything from the one that was chosen first to this one.
+    pub fn select_to(&self, id: u32) -> i32 {
+        self.change_choice(id, |inner, place| {
+            let from = inner.place(inner.anchor).unwrap_or(place);
+            let lines = &inner.lines[from.min(place)..=from.max(place)];
+            let ids = lines.iter().filter_map(|line| match line {
+                Line::File(id) => Some(*id),
+                Line::Note(_) => None,
+            });
+            inner.chosen = ids.collect();
+            inner.selected = id;
+        })
+    }
+
+    /// Adds this one to the chosen ones, or takes it out. One always stays.
+    pub fn select_also(&self, id: u32) -> i32 {
+        self.change_choice(id, |inner, _| {
+            if !inner.chosen.remove(&id) {
+                inner.chosen.insert(id);
+            } else if inner.chosen.is_empty() {
+                return inner.choose_only(id);
+            }
+            inner.anchor = id;
+            inner.selected = if inner.chosen.contains(&id) {
+                id
+            } else {
+                let still = |line: &Line| match line {
+                    Line::File(id) => inner.chosen.contains(id).then_some(*id),
+                    Line::Note(_) => None,
+                };
+                inner.lines.iter().find_map(still).unwrap_or(id)
+            };
+        })
+    }
+
+    /// Draws again only the rows for which the change makes a difference.
+    fn change_choice(&self, id: u32, change: impl FnOnce(&mut Inner, usize)) -> i32 {
+        let (place, rows) = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(place) = inner.place(id) else {
+                return -1;
+            };
+            let before = inner.chosen.clone();
+            change(&mut inner, place);
+            let differs = |line: &Line| match line {
+                Line::File(id) => before.contains(id) != inner.chosen.contains(id),
+                Line::Note(_) => false,
+            };
+            let rows = (inner.lines.iter().enumerate())
+                .filter_map(|(row, line)| differs(line).then_some(row))
+                .collect::<Vec<_>>();
+            (place, rows)
         };
-        inner.selected = id;
+        for row in rows {
+            self.notify.row_changed(row);
+        }
         place as i32
+    }
+
+    /// What an action on this file is for: all chosen ones if it is one of them, or else it alone.
+    /// What is in a chosen folder goes with the folder.
+    pub fn targets(&self, id: u32) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        if !inner.chosen.contains(&id) {
+            return Vec::from_iter(inner.nodes.contains_key(&id).then_some(id));
+        }
+        let is_covered = |id: u32| {
+            let above = std::iter::successors(Some(id), |id| Some(inner.nodes.get(id)?.parent));
+            above.skip(1).any(|above| inner.chosen.contains(&above))
+        };
+        let ids = inner.lines.iter().filter_map(|line| match line {
+            Line::File(id) if inner.chosen.contains(id) && !is_covered(*id) => Some(*id),
+            _ => None,
+        });
+        ids.collect()
+    }
+
+    /// The folder these can be moved into when they are dropped on this file.
+    pub fn new_place(&self, ids: &[u32], on: u32) -> Option<u32> {
+        let folder = self.folder_of(on)?;
+        let inner = self.inner.borrow();
+        let to = inner.path(folder);
+        let fits = |id: &u32| {
+            let node = &inner.nodes[id];
+            node.parent != folder
+                && !(node.entry.folder && is_inside(&to, &inner.path(*id)))
+                && inner.can_remove(*id)
+        };
+        (!ids.is_empty() && ids.iter().all(fits)).then_some(folder)
+    }
+
+    pub fn home(&self) -> Vec<u8> {
+        self.inner.borrow().home()
+    }
+
+    /// The file with this path, if it is in sight.
+    pub fn find(&self, path: &[u8]) -> Option<u32> {
+        let inner = self.inner.borrow();
+        let name = files::split(path).1;
+        inner.lines.iter().find_map(|line| match line {
+            Line::File(id) if inner.nodes[id].entry.name == name && inner.path(*id) == path => {
+                Some(*id)
+            }
+            _ => None,
+        })
     }
 
     pub fn selected(&self) -> Option<About> {
@@ -415,6 +564,12 @@ impl Tree {
             path: readable(&inner.path(id)),
             entry,
         })
+    }
+
+    /// Its row, or -1 when it is out of sight in a closed folder.
+    pub fn selected_row(&self) -> i32 {
+        let inner = self.inner.borrow();
+        inner.place(inner.selected).map_or(-1, |row| row as i32)
     }
 
     /// Where a file is on the server, and what is known about it.
@@ -641,6 +796,48 @@ mod tests {
         assert_eq!(tree.search("nothing"), None);
         tree.toggle(top);
         assert_eq!(tree.target(FileMove::Down, 1), Some((top, false)));
+    }
+
+    #[test]
+    fn several() {
+        let tree = Tree::default();
+        tree.start(b"/".to_vec());
+        let many = [entry("a", true), entry("b", true), entry("c", false)];
+        answer(&tree, tree.refresh(), &many);
+        let id = |row| tree.row_data(row).unwrap().id as u32;
+        let (a, b, c) = (id(1), id(2), id(3));
+        let wanted = tree.toggle(a).unwrap();
+        tree.listed(a, wanted.asked, Ok(vec![entry("x", false)]));
+        let x = id(2);
+        tree.select(x);
+        tree.select_also(c);
+        assert_eq!(tree.targets(c), [x, c]);
+        assert_eq!(tree.targets(b), [b]);
+        assert_eq!(tree.new_place(&[x, c], b), Some(b));
+        assert_eq!(tree.new_place(&[x, c], a), None, "x is there already");
+        assert_eq!(tree.new_place(&[a], x), None, "a would go into itself");
+        assert_eq!(tree.new_place(&[c], x), Some(a), "beside x");
+        // A folder covers what is in it.
+        tree.select_also(a);
+        assert_eq!(tree.targets(a), [a, c]);
+        tree.select_also(a);
+        assert_eq!(tree.targets(x), [x, c]);
+        tree.select(a);
+        tree.select_to(c);
+        assert_eq!(tree.targets(a), [a, b, c]);
+        assert!(tree.row_data(2).unwrap().chosen);
+        // One that is gone is not chosen any more.
+        let wanted = tree.refresh().remove(0);
+        tree.listed(
+            wanted.id,
+            wanted.asked,
+            Ok(vec![entry("a", true), entry("c", false)]),
+        );
+        assert_eq!(tree.targets(a), [a, c]);
+        assert_eq!(tree.find(b"/a/x"), Some(x));
+        tree.select_also(a);
+        tree.select_also(c);
+        assert_eq!(tree.targets(c), [c], "one always stays");
     }
 
     #[test]

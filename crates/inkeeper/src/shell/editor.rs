@@ -172,6 +172,22 @@ impl Shell {
         });
     }
 
+    pub(super) fn open_path(&self) -> Option<&[u8]> {
+        self.editor.open.as_ref().map(|open| open.path.as_slice())
+    }
+
+    pub(super) fn text_is_at(&mut self, path: Vec<u8>) {
+        self.state(|state| {
+            let mut info = state.get_editor();
+            info.name = readable(split(&path).1).into();
+            info.path = readable(&path).into();
+            state.set_editor(info);
+        });
+        if let Some(open) = &mut self.editor.open {
+            open.path = path;
+        }
+    }
+
     /// The answer to a save never comes when the connection is lost.
     pub(super) fn save_lost(&mut self) {
         self.editor.opening = None;

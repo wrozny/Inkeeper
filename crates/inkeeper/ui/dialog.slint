@@ -14,6 +14,9 @@ export component Dialog inherits PopupWindow {
     // The height below the title bar.
     out property <length> room: root.height - Theme.bar;
 
+    // Enter, as long as no control has taken it.
+    callback accepted();
+
     close-policy: no-auto-close;
     init => { keys.focus(); }
 
@@ -24,6 +27,10 @@ export component Dialog inherits PopupWindow {
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.close();
+                return accept;
+            }
+            if event.text == Key.Return {
+                root.accepted();
                 return accept;
             }
             reject

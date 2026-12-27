@@ -6,15 +6,18 @@ use crate::{
     work::{Job, Outcome},
 };
 use inkeeper_core::{
+    arrange,
     connection::{self, Connection, Failure},
     edit::{self, NotOpened, NotSaved, Rights, Text, Version},
-    extract::{self, extract},
-    files::{Entry, Files, Problem},
+    extract::{self, Place, extract, look},
+    files::{self, Entry, Files, Problem},
+    pack::{download_zip, pack, upload_packed},
     remove::{self, remove},
     servers::Server,
     terminal::{self, Input, Size},
+    tools,
     transfer::{self, Progress, download},
-    upload::{self, upload},
+    upload,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -34,6 +37,36 @@ pub enum Event {
     Opened(Vec<u8>, Result<Text, NotOpened>),
     Saved(Result<Version, NotSaved>),
     Listed(u32, u64, Result<Vec<Entry>, Problem>),
+    Changed(Changed),
+    /// What is in an archive.
+    Looked(Vec<u8>, Result<Vec<Vec<u8>>, extract::Failure>),
+}
+
+/// Quick work that needs no queue.
+pub enum Change {
+    Make {
+        folder: Vec<u8>,
+        name: Vec<u8>,
+        is_folder: bool,
+    },
+    Rename {
+        path: Vec<u8>,
+        name: Vec<u8>,
+    },
+    Move {
+        paths: Vec<Vec<u8>>,
+        folder: Vec<u8>,
+    },
+}
+
+/// How far a change has got.
+#[derive(Default)]
+pub struct Changed {
+    /// Old and new paths.
+    pub moved: Vec<(Vec<u8>, Vec<u8>)>,
+    pub made: Option<Vec<u8>>,
+    /// What it stopped at, and why.
+    pub failure: Option<(Vec<u8>, arrange::Failure)>,
 }
 
 /// Seconds to wait before each new attempt. The last one repeats.
@@ -59,6 +92,25 @@ impl Link {
             task: None,
             failures: 0,
         }
+    }
+
+    pub fn change(&self, connection: Arc<Connection>, files: Arc<Files>, change: Change) {
+        let post = self.poster();
+        self.runtime.spawn(async move {
+            post(Event::Changed(
+                make_change(&connection, &files, change).await,
+            ));
+        });
+    }
+
+    /// Reads what is in an archive, until that is aborted.
+    pub fn look(&self, connection: Arc<Connection>, path: Vec<u8>) -> AbortHandle {
+        let post = self.poster();
+        let task = self.runtime.spawn(async move {
+            let names = look(&connection, &path).await;
+            post(Event::Looked(path, names));
+        });
+        task.abort_handle()
     }
 
     #[cfg(windows)]
@@ -216,13 +268,40 @@ impl Link {
 }
 
 async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progress) -> Outcome {
-    if let Job::Extract { path } = job {
-        return Outcome::Extracted(extract(connection, &path).await);
+    match job {
+        Job::Extract { path, folder } => {
+            let place = folder.as_deref().map_or(Place::OwnFolder, Place::Folder);
+            return Outcome::Extracted(extract(connection, &path, place).await);
+        }
+        Job::Pack {
+            folder,
+            names,
+            name,
+            kind,
+        } => return Outcome::Packed(pack(connection, &folder, &names, &name, kind).await),
+        Job::Install { tool, password, .. } => {
+            return Outcome::Installed(
+                tools::install(connection, &tool, password.as_deref()).await,
+            );
+        }
+        _ => {}
     }
     let files = Files::open(connection).await;
     match job {
-        Job::Download { path, entry } => Outcome::Downloaded(match files {
-            Ok(files) => download(&files, &path, &entry, &to, progress).await,
+        Job::Download {
+            path,
+            entry,
+            to: chosen,
+            zip,
+        } => Outcome::Downloaded(match files {
+            Ok(files) => {
+                let to = chosen.unwrap_or(to);
+                if zip {
+                    download_zip(connection, &files, &path, &entry, &to, progress).await
+                } else {
+                    download(&files, &path, &entry, &to, progress).await
+                }
+            }
             Err(problem) => Err(problem.into()),
         }),
         Job::Upload {
@@ -230,15 +309,58 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             folder,
             number,
         } => Outcome::Uploaded(match files {
-            Ok(files) => upload(&files, &from, &folder, number, progress).await,
+            Ok(files) => upload_packed(connection, &files, &from, &folder, number, progress).await,
             Err(problem) => Err(problem.into()),
         }),
         Job::Remove { path, entry } => Outcome::Removed(match files {
             Ok(files) => remove(&files, &path, &entry, progress).await,
             Err(problem) => Err(remove::Failure::Gone(format!("{problem:?}"))),
         }),
-        Job::Extract { .. } => unreachable!("done above"),
+        Job::Extract { .. } | Job::Pack { .. } | Job::Install { .. } => {
+            unreachable!("done above")
+        }
     }
+}
+
+async fn make_change(connection: &Connection, files: &Files, change: Change) -> Changed {
+    let mut changed = Changed::default();
+    match change {
+        Change::Make {
+            folder,
+            name,
+            is_folder,
+        } => match arrange::make(files, &folder, &name, is_folder).await {
+            Ok(path) => changed.made = Some(path),
+            Err(failure) => changed.failure = Some((files::join(&folder, &name), failure)),
+        },
+        Change::Rename { path, name } => match arrange::rename(files, &path, &name).await {
+            Ok(new) => changed.moved.push((path, new)),
+            Err(failure) => {
+                // The other one is in the way, not this one.
+                let place = match failure {
+                    arrange::Failure::Taken => files::join(files::split(&path).0, &name),
+                    _ => path,
+                };
+                changed.failure = Some((place, failure));
+            }
+        },
+        Change::Move { paths, folder } => {
+            for path in paths {
+                match arrange::move_into(connection, files, &path, &folder).await {
+                    Ok(new) => changed.moved.push((path, new)),
+                    Err(failure) => {
+                        let place = match failure {
+                            arrange::Failure::Taken => files::join(&folder, files::split(&path).1),
+                            _ => path,
+                        };
+                        changed.failure = Some((place, failure));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// Whether the connection broke, or at least the channel.
@@ -249,5 +371,7 @@ pub fn is_gone(outcome: &Outcome) -> bool {
             | Outcome::Uploaded(Err(upload::Failure::Server(Problem::Gone(_))))
             | Outcome::Removed(Err(remove::Failure::Gone(_)))
             | Outcome::Extracted(Err(extract::Failure::Gone(_)))
+            | Outcome::Packed(Err(extract::Failure::Gone(_)))
+            | Outcome::Installed(Err(tools::Failure::Gone(_)))
     )
 }

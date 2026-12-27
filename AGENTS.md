@@ -49,10 +49,10 @@ The reasons behind these parts are in `DESIGN.md` and `docs/ui.md` of Shive.
 
 | Place | Content |
 | --- | --- |
-| `crates/inkeeper-core` | Everything without an interface, because the MCP server will use it too: `connection.rs`, `files.rs` (SFTP), `transfer.rs` (copying), `upload.rs`, `remove.rs`, `extract.rs`, `edit.rs` (opening and saving, also through sudo), `command.rs`, `terminal.rs`, `host_keys.rs`, `servers.rs` (also what agents may do), `agents.rs` (which agents are there), `settings.rs` |
+| `crates/inkeeper-core` | Everything without an interface, because the MCP server will use it too: `connection.rs`, `files.rs` (SFTP), `transfer.rs` (copying), `upload.rs`, `remove.rs`, `extract.rs` (archives on the server), `pack.rs` (making archives, folders that travel as a zip), `arrange.rs` (new, rename, move), `tools.rs` (installing a missing archive program), `edit.rs` (opening and saving, also through sudo), `command.rs`, `terminal.rs`, `host_keys.rs`, `servers.rs` (also what agents may do), `agents.rs` (which agents are there), `settings.rs` |
 | `crates/inkeeper-mcp` | The MCP server. `tools.rs` has every tool with the permission it needs, `servers.rs` checks it and keeps the connections |
 | `crates/inkeeper/ui` | The interface. `state.slint` is the boundary to Rust: `State` flows in, `Actions` flow out |
-| `crates/inkeeper/src` | `shell/` decides what the window shows (`editor.rs`, `terminals.rs`, `jobs.rs` for the queue of long work), `link.rs` runs the connection in the background, `tree.rs` is the model of the file tree, `drag_in.rs` and `drag_out.rs` drag files from and to Windows |
+| `crates/inkeeper/src` | `shell/` decides what the window shows (`editor.rs`, `terminals.rs`, `jobs.rs` for the queue of long work, `drops.rs` for what is dragged and its question, `arrange.rs` for names, moves and missing programs), `link.rs` runs the connection in the background, `tree.rs` is the model of the file tree, `drag_in.rs` and `drag_out.rs` drag files from and to Windows, `explorer.rs` finds the folder below the pointer |
 | `scripts/build.ps1`, `scripts/installer.nsi` | The release with its installer |
 | `crates/test-server`, `tests/e2e` | A local SSH server with files (names with a special meaning: `crates/test-server/src/files.rs`) and scenarios that drive the real window |
 

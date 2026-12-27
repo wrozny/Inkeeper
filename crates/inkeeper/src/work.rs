@@ -1,7 +1,11 @@
 //! What is being done with the files of the server: one thing at a time, the others wait.
 
 use crate::WorkKind;
-use inkeeper_core::{extract, files::Entry, remove, transfer, upload};
+use inkeeper_core::{
+    extract,
+    files::{Entry, join},
+    pack, remove, tools, transfer, upload,
+};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -12,10 +16,12 @@ use transfer::Progress;
 
 #[derive(Clone)]
 pub enum Job {
-    /// To the folder for downloads.
+    /// To a folder of this computer, or to the one for downloads. A zip is for folders.
     Download {
         path: Vec<u8>,
         entry: Entry,
+        to: Option<PathBuf>,
+        zip: bool,
     },
     /// Into a folder of the server. The number belongs to the name it has on the way.
     Upload {
@@ -27,9 +33,33 @@ pub enum Job {
         path: Vec<u8>,
         entry: Entry,
     },
+    /// Into this folder, or into a new one beside the archive.
     Extract {
         path: Vec<u8>,
+        folder: Option<Vec<u8>>,
     },
+    /// Files of one folder, into an archive with this name.
+    Pack {
+        folder: Vec<u8>,
+        names: Vec<Vec<u8>>,
+        name: Vec<u8>,
+        kind: pack::Kind,
+    },
+    /// A program that the server lacks, and what has to wait for it. The password is only ever kept
+    /// here.
+    Install {
+        tool: String,
+        password: Option<String>,
+        then: Box<Then>,
+    },
+}
+
+/// What a program is installed for.
+#[derive(Clone)]
+pub enum Then {
+    Work(Job),
+    /// To see what is in this archive.
+    Look(Vec<u8>),
 }
 
 pub enum Outcome {
@@ -37,6 +67,8 @@ pub enum Outcome {
     Uploaded(Result<upload::Sent, upload::Failure>),
     Removed(Result<(), remove::Failure>),
     Extracted(Result<Vec<u8>, extract::Failure>),
+    Packed(Result<pack::Packed, extract::Failure>),
+    Installed(Result<(), tools::Failure>),
 }
 
 impl Job {
@@ -46,15 +78,19 @@ impl Job {
             Self::Upload { .. } => WorkKind::Upload,
             Self::Remove { .. } => WorkKind::Remove,
             Self::Extract { .. } => WorkKind::Extract,
+            Self::Pack { .. } => WorkKind::Pack,
+            Self::Install { .. } => WorkKind::Install,
         }
     }
 
     /// What it is about, on the server or on this computer.
     pub fn path(&self) -> Vec<u8> {
         match self {
-            Self::Download { path, .. } | Self::Remove { path, .. } | Self::Extract { path } => {
-                path.clone()
-            }
+            Self::Download { path, .. }
+            | Self::Remove { path, .. }
+            | Self::Extract { path, .. } => path.clone(),
+            Self::Pack { folder, name, .. } => join(folder, name),
+            Self::Install { tool, .. } => tool.clone().into_bytes(),
             Self::Upload { from, .. } => from.display().to_string().into_bytes(),
         }
     }
@@ -65,6 +101,7 @@ impl Job {
                 let name = from.file_name().unwrap_or(from.as_os_str());
                 name.to_string_lossy().into_owned().into_bytes()
             }
+            Self::Install { tool, .. } => tool.clone().into_bytes(),
             job => inkeeper_core::files::split(&job.path()).1.to_vec(),
         }
     }
@@ -103,6 +140,11 @@ impl Work {
         self.queue.push_back(job);
     }
 
+    /// For what has only waited for the one that has just ended.
+    pub fn add_first(&mut self, job: Job) {
+        self.queue.push_front(job);
+    }
+
     /// The next one to start, unless something runs already.
     pub fn next(&self) -> Option<(u64, Job)> {
         let next = self.queue.front().filter(|_| self.running.is_none())?;
@@ -124,15 +166,19 @@ impl Work {
         self.queue.pop_front()
     }
 
-    /// Stops the one that runs. It stays the first and starts again from its beginning. Only
-    /// unpacking does not, because nobody knows how far the server has got: that one is returned.
+    /// Stops the one that runs. It stays the first and starts again from its beginning. Only what the
+    /// server does alone does not, because nobody knows how far it has got: that one is returned.
     pub fn pause(&mut self) -> Option<Job> {
         let running = self.running.take()?;
         running.task.abort();
         let front = self.queue.front()?;
-        matches!(front, Job::Extract { .. })
-            .then(|| self.queue.pop_front())
-            .flatten()
+        let alone = |job: &Job| {
+            matches!(
+                job,
+                Job::Extract { .. } | Job::Pack { .. } | Job::Install { .. }
+            )
+        };
+        alone(front).then(|| self.queue.pop_front()).flatten()
     }
 
     /// Stops the first one for good and returns it if it had begun.

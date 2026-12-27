@@ -4,6 +4,8 @@
 mod drag_in;
 #[cfg(windows)]
 mod drag_out;
+#[cfg(windows)]
+mod explorer;
 mod language;
 mod link;
 mod screen;
@@ -29,9 +31,21 @@ fn with_shell<T: Default>(action: impl FnOnce(&mut Shell) -> T) -> T {
         .unwrap_or_default()
 }
 
+/// Files were dropped on another window, and now there is a question in this one.
+#[cfg(windows)]
+fn come_to_front() {
+    use slint::winit_030::WinitWindowAccessor;
+    let app = with_shell(|shell| shell.app());
+    if let Some(app) = app {
+        app.window()
+            .with_winit_window(|window| window.focus_window());
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
     SHELL.set(Some(Shell::new(&app)));
+    std::thread::spawn(inkeeper_core::pack::tidy_up);
     connect(&app);
     app.run()?;
     // Says goodbye to the server before the program ends.
@@ -84,17 +98,42 @@ fn connect(app: &App) {
     });
     actions.on_select_row(|| with_shell(|s| s.select_row()));
     actions.on_toggle_folder(|id| with_shell(|s| s.toggle_folder(id as u32)));
-    actions.on_move_in_files(|key, page| with_shell(|s| s.move_in_files(key, page as usize)));
+    actions.on_select_more(|id, range| {
+        with_shell(|s| {
+            s.select_more(id as u32, range);
+        })
+    });
+    actions.on_move_in_files(|key, page, more| {
+        with_shell(|s| s.move_in_files(key, page as usize, more))
+    });
     actions.on_search_files(|text| with_shell(|s| s.search_files(&text)));
-    actions.on_download_file(|id| with_shell(|s| s.download_file(id as u32)));
-    actions.on_remove_file(|id| with_shell(|s| s.remove_file(id as u32)));
-    actions.on_extract_file(|id| with_shell(|s| s.extract_file(id as u32)));
+    actions.on_download_files(|id| with_shell(|s| s.download_files(id as u32)));
+    actions.on_remove_files(|id| with_shell(|s| s.remove_files(id as u32)));
+    actions.on_extract_file(|id, own| with_shell(|s| s.extract_file(id as u32, own)));
+    actions.on_pack_files(|id, tar| with_shell(|s| s.pack_files(id as u32, tar)));
+    actions.on_look_into(|id| with_shell(|s| s.look_into(id as u32)));
+    actions.on_folder_of(|path| match path.rsplit_once('/') {
+        Some(("", _)) | None => "/".into(),
+        Some((folder, _)) => folder.into(),
+    });
+    actions.on_is_folder_name(|name| name.ends_with('/'));
+    actions.on_stop_looking(|| with_shell(Shell::stop_looking));
+    actions.on_install_tool(|password| with_shell(|s| s.install_tool(password.into())));
+    actions.on_use_name(|id, kind, text| with_shell(|s| s.use_name(id as u32, kind, &text)));
+    actions.on_drag_within(|id, over| with_shell(|s| s.drag_within(id as u32, over as u32)));
+    actions.on_drop_within(|id| with_shell(|s| s.drop_within(id as u32)));
+    actions.on_drag_ended(|| with_shell(|s| s.drag_ended()));
+    actions.on_answer_drop(|yes, never| with_shell(|s| s.answer_drop(yes, never)));
+    actions.on_choose_asking(|asks| with_shell(|s| s.choose_asking(asks)));
     actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
     #[cfg(windows)]
-    actions.on_drag_file({
+    actions.on_drag_out({
         let app = app.as_weak();
         move |id| {
-            with_shell(|s| s.drag_file(id as u32));
+            if let Some(app) = app.upgrade() {
+                drag_in::watch(&app, id as u32);
+            }
+            with_shell(|s| s.drag_out(id as u32));
             // From now on the mouse belongs to Windows, so nobody else tells that the button is up.
             // Outside of everything, because it is no click.
             let app = app.clone();

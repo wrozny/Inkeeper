@@ -1,15 +1,18 @@
 //! Connecting to a real SSH server on this computer. Needs `ssh-keygen`, which is part of Windows.
 
 use inkeeper_core::{
+    arrange::{self, Failure as NotMoved},
     connection::{Connection, Failure, connect},
     edit::{self, NotSaved, Rights},
-    extract::{self, extract},
+    extract::{self, Place, extract, look},
     files::{self, Files, Problem},
     host_keys, key_files,
+    pack::{self, Kind, download_zip, pack, upload_packed},
     remove::{Failure as NotRemoved, remove},
     servers::{self, Server, Servers},
     stream,
     terminal::{self, Input, Size},
+    tools,
     transfer::{Failure as Failed, Progress, download},
     upload::{self, upload},
 };
@@ -350,7 +353,7 @@ for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch
     assert!(made.unwrap().success());
     let unpack = async |name: &str| {
         let path = format!("/home/ubuntu/pack/{name}");
-        let result = extract(connection, path.as_bytes()).await;
+        let result = extract(connection, path.as_bytes(), Place::OwnFolder).await;
         result.map(|path| {
             let path = String::from_utf8(path).unwrap();
             path.strip_prefix("/home/ubuntu/pack/").unwrap().to_owned()
@@ -383,7 +386,7 @@ for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch
     assert_eq!(read("own/top.txt".into()), "top");
     for (name, file) in [
         ("g.txt.gz", "g.txt"),
-        ("g.txt.gz", "g.txt (2)"),
+        ("g.txt.gz", "g (2).txt"),
         ("h.txt.xz", "h.txt"),
         ("i.txt.bz2", "i.txt"),
     ] {
@@ -399,6 +402,293 @@ for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), before);
     assert!(!home.join("pwned").exists());
+}
+
+/// A program of the server that is not there, or does something else.
+fn pretend(world: &World, name: &str, script: &str) -> PathBuf {
+    let bin = world.folder.join("server/bin");
+    let path = bin.join(name);
+    std::fs::create_dir_all(bin).unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The content goes into a folder that is there, beside what is in it. Its names can be read before.
+async fn extract_into(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/pack");
+    let there = home.join("target");
+    std::fs::create_dir_all(there.join("sub")).unwrap();
+    std::fs::write(there.join("top.txt"), "mine").unwrap();
+    let into = async |name: &str, folder: &str| {
+        let path = format!("/home/ubuntu/pack/{name}");
+        let folder = format!("/home/ubuntu/pack/{folder}");
+        extract(
+            connection,
+            path.as_bytes(),
+            Place::Folder(folder.as_bytes()),
+        )
+        .await
+    };
+    let read = |path: &str| std::fs::read_to_string(there.join(path)).unwrap();
+    into("b.tar.gz", "target").await.unwrap();
+    assert_eq!(read("top.txt"), "mine");
+    assert_eq!(read("top (2).txt"), "top");
+    assert_eq!(read("sub (2)/ż.txt"), "content");
+    let path = into("g.txt.gz", "target").await.unwrap();
+    assert_eq!(path, b"/home/ubuntu/pack/target/g.txt");
+    into("f.zip", "target/new/deep").await.unwrap();
+    assert_eq!(read("new/deep/top.txt"), "top");
+    let before = std::fs::read_dir(&there).unwrap().count();
+    assert!(into("cut.tar.gz", "target").await.is_err());
+    assert_eq!(std::fs::read_dir(&there).unwrap().count(), before);
+
+    let names = async |name: &str| {
+        let path = format!("/home/ubuntu/pack/{name}");
+        let names = look(connection, path.as_bytes()).await?;
+        let names = names
+            .into_iter()
+            .map(|name| String::from_utf8(name).unwrap());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        Ok::<_, extract::Failure>(names)
+    };
+    for name in ["a.tar", "b.tar.gz", "d.tar.xz", "e.tar.bz2"] {
+        let expected = ["sub/", "sub/ż.txt", "top.txt"];
+        assert_eq!(names(name).await.unwrap(), expected, "{name}");
+    }
+    assert_eq!(names("f.zip").await.unwrap(), ["sub/ż.txt", "top.txt"]);
+    assert_eq!(names("g.txt.gz").await.unwrap(), ["g.txt"]);
+    for name in ["cut.zip", "cut.tar.gz"] {
+        assert!(names(name).await.is_err(), "{name}");
+    }
+
+    // What the server lacks is named. A program that is there is used.
+    let asks = "echo unrar >&2; exit 90";
+    std::fs::write(home.join("r.rar"), "").unwrap();
+    let fake = pretend(world, "unrar", asks);
+    let missing = extract::Failure::ToolMissing("unrar".into());
+    assert_eq!(into("r.rar", "target").await, Err(missing));
+    pretend(
+        world,
+        "unrar",
+        "for last; do :; done; echo hi > \"$last/from rar\"",
+    );
+    into("r.rar", "target").await.unwrap();
+    assert_eq!(read("from rar"), "hi\n");
+    std::fs::remove_file(fake).unwrap();
+}
+
+/// The server packs, with strange names and without replacing anything.
+async fn pack_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/pack");
+    let names = ["in", "-rf", "sp  ace", "f.zip"].map(|name| name.as_bytes().to_vec());
+    let make = async |name: &str, kind| {
+        let folder = b"/home/ubuntu/pack";
+        let packed = pack(connection, folder, &names, name.as_bytes(), kind).await?;
+        assert_eq!(packed.skipped, 0);
+        Ok::<_, extract::Failure>(String::from_utf8(packed.path).unwrap())
+    };
+    for (kind, name) in [(Kind::Zip, "all.zip"), (Kind::TarGz, "all.tar.gz")] {
+        for number in ["", " (2)"] {
+            let path = make(name, kind).await.unwrap();
+            let ending = kind.ending();
+            assert_eq!(path, format!("/home/ubuntu/pack/all{number}{ending}"));
+            let unpacked = extract(connection, path.as_bytes(), Place::OwnFolder).await;
+            let unpacked = String::from_utf8(unpacked.unwrap()).unwrap();
+            let unpacked = home.join(unpacked.rsplit('/').next().unwrap());
+            for file in ["in/sub/ż.txt", "-rf/top.txt", "sp  ace/sub/ż.txt", "f.zip"] {
+                let (new, old) = (unpacked.join(file), home.join(file));
+                assert_eq!(std::fs::read(new).unwrap(), std::fs::read(old).unwrap());
+            }
+            std::fs::remove_dir_all(unpacked).unwrap();
+        }
+    }
+    let nothing = [b"none".to_vec()];
+    let gone = pack(
+        connection,
+        b"/home/ubuntu/pack",
+        &nothing,
+        b"x.tar.gz",
+        Kind::TarGz,
+    );
+    assert!(gone.await.is_err());
+    let left = std::fs::read_dir(&home).unwrap().flatten();
+    let mut left = left.map(|file| file.file_name().into_string().unwrap());
+    assert!(!left.any(|name| name.contains("inkeeper-part") || name == "x.tar.gz"));
+}
+
+/// Folders travel as one zip, whoever has packed it. On the server it becomes a folder again.
+async fn travel_as_zip(world: &World, connection: &Connection) {
+    let there = world.folder.join("server/home/ubuntu/zipped");
+    let here = world.folder.join("zips");
+    std::fs::create_dir_all(there.join("site/a/empty")).unwrap();
+    let content: Vec<u8> = (0..700_001u32)
+        .map(|n| (n.wrapping_mul(n) >> 5) as u8)
+        .collect();
+    std::fs::write(there.join("site/a/żółć.bin"), &content).unwrap();
+    std::fs::write(there.join("site/top.txt"), "top").unwrap();
+    let files = Files::open(connection).await.unwrap();
+    let site = files.list(b"/home/ubuntu/zipped").await.unwrap();
+    let site = site
+        .into_iter()
+        .find(|entry| entry.name == b"site")
+        .unwrap();
+    let fetch = async || {
+        let path = b"/home/ubuntu/zipped/site";
+        let progress = Progress::default();
+        let result = download_zip(connection, &files, path, &site, &here, &progress).await;
+        assert!(progress.done.into_inner() > 0);
+        result
+    };
+    // Without a program for it the server only sends the files, and this computer packs them.
+    for (name, helpless) in [("site.zip", false), ("site (2).zip", true)] {
+        let fake = helpless.then(|| pretend(world, "python3", "echo zip >&2; exit 90"));
+        let got = fetch().await.unwrap();
+        assert_eq!(
+            (got.path.as_path(), got.skipped),
+            (here.join(name).as_path(), 0)
+        );
+        if let Some(fake) = fake {
+            if cfg!(windows) {
+                pretend(world, "python3", "exec python \"$@\"");
+            } else {
+                std::fs::remove_file(fake).unwrap();
+            }
+        }
+        // It is whole, and the server understands it.
+        let sent = there.join(name);
+        std::fs::copy(&got.path, &sent).unwrap();
+        let path = format!("/home/ubuntu/zipped/{name}");
+        let place = Place::Folder(b"/home/ubuntu/zipped/back");
+        extract(connection, path.as_bytes(), place).await.unwrap();
+        let back = there.join("back/site");
+        assert!(
+            std::fs::read(back.join("a/żółć.bin")).unwrap() == content,
+            "{name}"
+        );
+        assert!(back.join("a/empty").is_dir());
+        let changed = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        let apart =
+            changed(&back.join("top.txt")).duration_since(changed(&there.join("site/top.txt")));
+        let apart = apart.unwrap_or_else(|error| error.duration());
+        assert!(apart.as_secs() <= 2, "{name}: {apart:?}");
+        std::fs::remove_dir_all(there.join("back")).unwrap();
+    }
+
+    let from = world.folder.join("mine/projekt ż");
+    std::fs::create_dir_all(from.join("deep/empty")).unwrap();
+    std::fs::write(from.join("deep/data"), &content).unwrap();
+    std::fs::create_dir_all(there.join("target")).unwrap();
+    let send = async || {
+        let progress = Progress::default();
+        let to = b"/home/ubuntu/zipped/target";
+        upload_packed(connection, &files, &from, to, 9, &progress).await
+    };
+    for name in ["projekt ż", "projekt ż (2)"] {
+        let sent = send().await.unwrap();
+        let path = String::from_utf8(sent.path).unwrap();
+        assert_eq!(path, format!("/home/ubuntu/zipped/target/{name}"));
+        assert_eq!(sent.skipped, 0);
+        let arrived = there.join("target").join(name);
+        assert!(std::fs::read(arrived.join("deep/data")).unwrap() == content);
+        assert!(arrived.join("deep/empty").is_dir());
+    }
+    // A server whose program fails still gets the folder.
+    let fake = pretend(world, "unzip", "exit 3");
+    let sent = send().await.unwrap();
+    assert!(sent.path.ends_with("projekt ż (3)".as_bytes()));
+    std::fs::remove_file(fake).unwrap();
+    assert_eq!(std::fs::read_dir(there.join("target")).unwrap().count(), 3);
+    let own = format!("{}-", std::process::id());
+    let left = std::fs::read_dir(std::env::temp_dir().join("Inkeeper")).unwrap();
+    let mut left = left
+        .flatten()
+        .map(|file| file.file_name().into_string().unwrap());
+    assert!(!left.any(|name| name.starts_with(&own)));
+    pack::tidy_up();
+}
+
+/// New files, new names and new places never replace anything.
+async fn arrange_files(world: &World, connection: &Connection) {
+    let home = world.folder.join("server/home/ubuntu/order");
+    std::fs::create_dir_all(home.join("a/inner")).unwrap();
+    std::fs::create_dir_all(home.join("b")).unwrap();
+    std::fs::write(home.join("one.txt"), "one").unwrap();
+    let files = Files::open(connection).await.unwrap();
+    let path = |name: &str| format!("/home/ubuntu/order/{name}").into_bytes();
+    let make =
+        async |name: &str, folder| arrange::make(&files, &path("a"), name.as_bytes(), folder).await;
+    assert_eq!(make("new.txt", false).await, Ok(path("a/new.txt")));
+    assert_eq!(make("folder", true).await, Ok(path("a/folder")));
+    assert_eq!(make("folder", false).await, Err(NotMoved::Taken));
+    assert_eq!(make("new.txt", true).await, Err(NotMoved::Taken));
+
+    let rename =
+        async |old: &str, new: &str| arrange::rename(&files, &path(old), new.as_bytes()).await;
+    assert_eq!(rename("one.txt", "żółw.txt").await, Ok(path("żółw.txt")));
+    assert_eq!(rename("żółw.txt", "a").await, Err(NotMoved::Taken));
+
+    let shift = async |old: &str, folder: &str| {
+        arrange::move_into(connection, &files, &path(old), &path(folder)).await
+    };
+    assert_eq!(shift("żółw.txt", "a").await, Ok(path("a/żółw.txt")));
+    assert_eq!(std::fs::read(home.join("a/żółw.txt")).unwrap(), b"one");
+    assert_eq!(shift("a", "a/inner").await, Err(NotMoved::Inside));
+    assert_eq!(shift("a", "a").await, Err(NotMoved::Inside));
+    std::fs::write(home.join("żółw.txt"), "other").unwrap();
+    assert_eq!(shift("żółw.txt", "a").await, Err(NotMoved::Taken));
+    assert_eq!(shift("a", "b").await, Ok(path("b/a")));
+    assert!(home.join("b/a/inner").is_dir() && !home.join("a").exists());
+    let own = arrange::rename(&files, b"/home/ubuntu", b"other").await;
+    assert_eq!(own, Err(NotMoved::Protected));
+}
+
+/// The package manager of the server brings what is missing, with the password only when asked.
+async fn install_tools(world: &World, connection: &Connection) {
+    let bin = world.folder.join("server/bin");
+    let path = bin.join("unrar");
+    // Asks for a password as sudo does, and knows only `sesame`.
+    let sudo = r#"
+case $1 in
+-n) echo "sudo: a password is required" >&2; exit 1 ;;
+esac
+IFS= read -r password
+[ "$password" = sesame ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }
+shift 4
+exec "$@"
+"#;
+    let manager = format!(
+        r#"
+[ -e "{0}.lists" ] || {{ [ "$3" = update ] && : > "{0}.lists"; echo "E: Unable to locate package" >&2; exit 100; }}
+for last; do :; done
+[ "$last" = unrar ] || {{ echo "E: Unable to locate package $last" >&2; exit 100; }}
+printf '#!/bin/sh
+' > "{0}" && chmod +x "{0}"
+"#,
+        path.display()
+    );
+    let mut made = vec![pretend(world, "apt-get", &manager)];
+    // The user of the test may be root, who needs no sudo.
+    made.push(pretend(world, "id", "echo 1000"));
+    made.push(pretend(world, "sudo", sudo));
+    let needed = tools::install(connection, "unrar", None).await;
+    assert_eq!(needed, Err(tools::Failure::PasswordNeeded));
+    let wrong = tools::install(connection, "unrar", Some("open")).await;
+    assert_eq!(wrong, Err(tools::Failure::PasswordWrong));
+    assert!(!path.exists());
+    assert_eq!(
+        tools::install(connection, "unrar", Some("sesame")).await,
+        Ok(())
+    );
+    let none = tools::install(connection, "zstd-of-nobody", Some("sesame")).await;
+    assert_eq!(none, Err(tools::Failure::NotAvailable));
+    made.push(path.clone());
+    made.push(bin.join("unrar.lists"));
+    for file in made {
+        std::fs::remove_file(file).unwrap();
+    }
 }
 
 /// Files and folders arrive complete, replace nothing and leave nothing behind when they fail or
@@ -551,6 +841,11 @@ async fn connecting() {
     download_files(&world, &connection).await;
     remove_files(&world, &connection).await;
     extract_files(&world, &connection).await;
+    extract_into(&world, &connection).await;
+    pack_files(&world, &connection).await;
+    travel_as_zip(&world, &connection).await;
+    arrange_files(&world, &connection).await;
+    install_tools(&world, &connection).await;
     upload_files(&world, &connection).await;
     edit_files(&world, &connection).await;
     use_terminal(&connection).await;

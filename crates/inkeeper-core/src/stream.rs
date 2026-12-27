@@ -20,8 +20,7 @@ pub struct Item {
 
 /// The file, or the folder with everything in it. A folder comes before its content.
 pub async fn items(files: &Files, path: &[u8], entry: &Entry) -> Result<Vec<Item>, Problem> {
-    let last = path.rsplit(|byte| *byte == b'/').next();
-    let first = item(entry, path.to_vec(), Vec::new(), last.unwrap_or_default());
+    let first = item(entry, path.to_vec(), Vec::new(), files::split(path).1);
     let mut folders = Vec::from_iter(entry.folder.then(|| first.clone()));
     let mut items = vec![first];
     while let Some(folder) = folders.pop() {
@@ -52,6 +51,18 @@ pub async fn items(files: &Files, path: &[u8], entry: &Entry) -> Result<Vec<Item
         }
     }
     Ok(items)
+}
+
+/// A single file, or a folder that arrives as a zip.
+pub fn one(path: &[u8], entry: &Entry) -> Item {
+    let mut item = item(entry, path.to_vec(), Vec::new(), files::split(path).1);
+    if entry.folder {
+        item.folder = false;
+        item.size = 0;
+        item.modified = None;
+        item.place = vec![format!("{}.zip", item.place.concat())];
+    }
+    item
 }
 
 fn item(entry: &Entry, path: Vec<u8>, mut place: Vec<String>, name: &[u8]) -> Item {

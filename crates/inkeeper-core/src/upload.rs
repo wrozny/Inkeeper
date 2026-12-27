@@ -43,7 +43,7 @@ impl From<Problem> for Failure {
     }
 }
 
-fn unreadable(error: io::Error) -> Failure {
+pub(crate) fn unreadable(error: io::Error) -> Failure {
     Failure::Unreadable(error.to_string())
 }
 
@@ -116,6 +116,23 @@ pub async fn upload(
         return Err(if full { Failure::DiskFull } else { failure });
     }
     sent
+}
+
+/// Copies one file to a path that is free.
+pub(crate) async fn send(
+    files: &Files,
+    from: &Path,
+    folder: &[u8],
+    to: &[u8],
+    progress: &Progress,
+) -> Result<(), Failure> {
+    let file = File::open(from).map_err(unreadable)?;
+    let size = file.metadata().map_err(unreadable)?.len();
+    progress.total.store(size, Ordering::Relaxed);
+    match copy(files, file, to, progress).await {
+        Err(failure) if is_full(files, folder, &failure).await => Err(Failure::DiskFull),
+        result => result,
+    }
 }
 
 /// A full disk has no answer of its own in SFTP, only "failure".

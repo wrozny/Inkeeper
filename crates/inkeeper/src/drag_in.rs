@@ -56,6 +56,44 @@ pub fn listen(app: &App) {
     });
 }
 
+#[cfg(windows)]
+thread_local! {
+    static WATCH: (Timer, RefCell<Option<slint::Weak<App>>>) = Default::default();
+}
+
+/// Files of the tree are on their way outside, but may come back. Windows tells nothing about that.
+#[cfg(windows)]
+pub fn watch(app: &App, id: u32) {
+    let weak = app.as_weak();
+    WATCH.with(|(timer, known)| {
+        known.replace(Some(weak.clone()));
+        timer.start(TimerMode::Repeated, Duration::from_millis(40), move || {
+            if let Some(app) = weak.upgrade() {
+                let over = file_below(&app);
+                with_shell(|shell| shell.drag_within(id, over));
+            }
+        });
+    });
+}
+
+/// They were dropped, perhaps back on the tree.
+#[cfg(windows)]
+pub fn stop_watching(id: u32, on_window: bool) {
+    WATCH.with(|(timer, known)| {
+        timer.stop();
+        let app = known.take().and_then(|app| app.upgrade());
+        let over = app.map_or(0, |app| file_below(&app));
+        with_shell(|shell| {
+            if on_window {
+                shell.drag_within(id, over);
+                shell.drop_within(id);
+            } else {
+                shell.drag_ended();
+            }
+        });
+    });
+}
+
 /// The file in the tree below the pointer, 0 for none.
 fn file_below(app: &App) -> u32 {
     let window = app.window();

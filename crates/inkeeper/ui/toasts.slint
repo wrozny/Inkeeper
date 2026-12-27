@@ -12,15 +12,23 @@ component Toast inherits Rectangle {
     in property <ToastRow> toast;
     property <ToastKind> kind: root.toast.kind;
     property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved
-        || root.not-downloaded || root.not-uploaded || root.not-removed || root.not-unpacked;
+        || root.not-downloaded || root.not-uploaded || root.not-removed || root.not-unpacked || root.not-packed
+        || root.kind == ToastKind.install-stopped;
     property <bool> not-downloaded: root.kind == ToastKind.download-failed || root.kind == ToastKind.download-denied
         || root.kind == ToastKind.download-missing || root.kind == ToastKind.disk-full;
     property <bool> not-uploaded: root.kind == ToastKind.upload-failed || root.kind == ToastKind.upload-denied
         || root.kind == ToastKind.upload-missing;
     property <bool> not-removed: root.kind == ToastKind.remove-failed || root.kind == ToastKind.remove-denied;
     property <bool> not-unpacked: root.kind == ToastKind.extract-failed || root.kind == ToastKind.extract-denied
-        || root.kind == ToastKind.extract-tool-missing || root.kind == ToastKind.extract-stopped
-        || root.kind == ToastKind.server-full;
+        || root.kind == ToastKind.extract-stopped || root.kind == ToastKind.server-full;
+    property <bool> not-packed: root.kind == ToastKind.pack-failed || root.kind == ToastKind.pack-denied
+        || root.kind == ToastKind.pack-stopped;
+    property <bool> not-installed: root.kind == ToastKind.install-failed || root.kind == ToastKind.install-denied
+        || root.kind == ToastKind.install-unknown || root.kind == ToastKind.install-stopped;
+    property <bool> not-changed: root.kind == ToastKind.change-failed || root.kind == ToastKind.change-denied
+        || root.kind == ToastKind.change-missing || root.kind == ToastKind.change-protected
+        || root.kind == ToastKind.change-stopped || root.kind == ToastKind.move-inside
+        || root.kind == ToastKind.name-taken;
     property <bool> not-opened: root.kind == ToastKind.open-failed || root.kind == ToastKind.open-denied
         || root.kind == ToastKind.open-missing || root.kind == ToastKind.open-too-big || root.kind == ToastKind.open-no-text;
     property <bool> downloaded: root.kind == ToastKind.downloaded || root.kind == ToastKind.downloaded-partly;
@@ -35,6 +43,10 @@ component Toast inherits Rectangle {
         : root.not-uploaded ? @tr("Not uploaded")
         : root.not-removed || root.kind == ToastKind.remove-protected ? @tr("Not deleted")
         : root.not-unpacked || root.kind == ToastKind.extract-password ? @tr("Not unpacked")
+        : root.kind == ToastKind.packed-partly ? @tr("Packed")
+        : root.not-packed ? @tr("Not packed")
+        : root.not-installed ? @tr("Not installed")
+        : root.not-changed ? @tr("Nothing was changed")
         : root.not-opened ? @tr("Not opened")
         : root.kind == ToastKind.disk-full ? @tr("The disk is full")
         : root.not-downloaded ? @tr("Not downloaded")
@@ -44,6 +56,7 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.servers-set-aside
             ? @tr("Inkeeper starts with an empty list. The old file is kept as {}", toast.detail)
         : root.kind == ToastKind.downloaded-partly || root.kind == ToastKind.uploaded-partly
+            || root.kind == ToastKind.packed-partly
             ? @tr("Left out: {}. These are files without permission to read, special files and links to folders.", toast.detail)
         : root.kind == ToastKind.work-stopped
             ? @tr("The connection to the server was closed before all files were done.")
@@ -55,10 +68,22 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.extract-denied ? @tr("No permission to read {} or to write beside it", toast.detail)
         : root.kind == ToastKind.extract-password
             ? @tr("{} is protected by a password. Unpack it in the terminal.", toast.detail)
-        : root.kind == ToastKind.extract-tool-missing
-            ? @tr("The program {} is missing on the server. Install it and try again.", toast.detail)
         : root.kind == ToastKind.extract-stopped
             ? @tr("The connection was lost while unpacking {}", toast.detail)
+        : root.kind == ToastKind.pack-denied ? @tr("No permission to write {}", toast.detail)
+        : root.kind == ToastKind.pack-stopped ? @tr("The connection was lost while packing {}", toast.detail)
+        : root.kind == ToastKind.install-denied
+            ? @tr("Your user may not install programs on this server. Ask its administrator for {}.", toast.detail)
+        : root.kind == ToastKind.install-unknown
+            ? @tr("The server does not offer {} for installation. You have to add it in the terminal.", toast.detail)
+        : root.kind == ToastKind.install-stopped
+            ? @tr("The connection was lost while installing {}", toast.detail)
+        : root.kind == ToastKind.name-taken ? @tr("{} is there already. Nothing is ever replaced.", toast.detail)
+        : root.kind == ToastKind.move-inside ? @tr("The folder {} cannot go into itself.", toast.detail)
+        : root.kind == ToastKind.change-denied ? @tr("No permission to change {}", toast.detail)
+        : root.kind == ToastKind.change-missing ? @tr("{} is no longer on the server", toast.detail)
+        : root.kind == ToastKind.change-protected ? @tr("The server needs {} to work.", toast.detail)
+        : root.kind == ToastKind.change-stopped ? @tr("There is no connection to the server.")
         : root.kind == ToastKind.open-denied ? @tr("No permission to read {}", toast.detail)
         : root.kind == ToastKind.open-missing ? @tr("{} is no longer on the server", toast.detail)
         : root.kind == ToastKind.open-too-big

@@ -2,6 +2,7 @@
 
 use crate::connection::Connection;
 use russh::{ChannelMsg, ChannelWriteHalf, client::Msg};
+use std::io::Write;
 
 /// More output than this is dropped, so that a chatty command cannot fill the memory.
 pub const LIMIT: usize = 1024 * 1024;
@@ -51,6 +52,26 @@ pub async fn run(
     input: Option<&[u8]>,
     limit: usize,
 ) -> Result<Output, russh::Error> {
+    work(connection, command, input, limit, None).await
+}
+
+/// The same, but what the command says goes to `sink` instead, however much it is. An error of the
+/// sink comes back as `russh::Error::IO`. Needs a runtime with several threads.
+pub async fn run_into(
+    connection: &Connection,
+    command: &[u8],
+    sink: &mut (dyn Write + Send),
+) -> Result<Output, russh::Error> {
+    work(connection, command, None, LIMIT, Some(sink)).await
+}
+
+async fn work(
+    connection: &Connection,
+    command: &[u8],
+    input: Option<&[u8]>,
+    limit: usize,
+    mut sink: Option<&mut (dyn Write + Send)>,
+) -> Result<Output, russh::Error> {
     let (mut answers, channel) = connection.channel().await?.split();
     let open = Open(Some(channel));
     let channel = open.0.as_ref().expect("just put there");
@@ -63,6 +84,11 @@ pub async fn run(
     let mut ended = false;
     while let Some(message) = answers.wait().await {
         let (to, data) = match message {
+            ChannelMsg::Data { data } if sink.is_some() => {
+                let sink = sink.as_mut().expect("just looked");
+                tokio::task::block_in_place(|| sink.write_all(&data)).map_err(russh::Error::IO)?;
+                continue;
+            }
             ChannelMsg::Data { data } => (&mut output.out, data),
             ChannelMsg::ExtendedData { data, .. } => (&mut output.errors, data),
             ChannelMsg::ExitStatus { exit_status } => {
@@ -87,6 +113,39 @@ pub async fn run(
         Err(russh::Error::Disconnect)
     }
 }
+
+/// Shell functions for scripts that make something new. `free` sets `place` to a name in a folder
+/// that nothing has, like `name (2).ext`; a folder keeps its dots together. `watched` runs a function
+/// and stops it when the input ends, because the user has cancelled or the connection is lost.
+pub(crate) const HELPERS: &str = r#"
+export LC_ALL=C.UTF-8
+free() {
+  stem=$2 ending= number=1
+  if [ "$3" != folder ]; then
+    case $2 in
+    ?*.tar.*) stem=${2%.tar.*} ending=.tar.${2##*.tar.} ;;
+    ?*.*) stem=${2%.*} ending=.${2##*.} ;;
+    esac
+  fi
+  place=${1%/}/$2
+  while [ -e "$place" ] || [ -L "$place" ]; do
+    number=$((number + 1))
+    place="${1%/}/$stem ($number)$ending"
+  done
+}
+watched() {
+  exec 3<&0
+  "$@" 3<&- &
+  work=$!
+  (cat <&3; kill $work) >/dev/null 2>&1 &
+  watch=$!
+  exec 3<&-
+  wait $work
+  status=$?
+  kill $watch 2>/dev/null
+  return $status
+}
+"#;
 
 /// A script for `sh`, whatever the shell of the user is, with its arguments.
 pub fn script(script: &str, arguments: &[&[u8]]) -> Vec<u8> {

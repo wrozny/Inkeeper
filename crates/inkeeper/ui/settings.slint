@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Heading, Label, Muted, Icon, Pressable, TextButton } from "controls.slint";
+import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { State, Actions } from "state.slint";
@@ -60,7 +60,7 @@ component Appearance inherits VerticalLayout {
     }
 }
 
-component Downloads inherits VerticalLayout {
+component Files inherits VerticalLayout {
     alignment: start;
     spacing: 12px;
     Setting {
@@ -73,6 +73,16 @@ component Downloads inherits VerticalLayout {
     Muted {
         text: State.downloads-folder;
         wrap: char-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        // The box lines up with the texts.
+        padding-left: -6px;
+        CheckBox {
+            label: @tr("Ask before dragged files are copied or moved");
+            checked: State.asks-before-drop;
+            toggled(asks) => { Actions.choose-asking(asks); }
+        }
     }
 }
 
@@ -207,8 +217,8 @@ export component SettingsDialog inherits Dialog {
                 clicked => { root.tab = 0; }
             }
             Tab {
-                label: @tr("Downloads");
-                icon: @image-url("icons/download.svg");
+                label: @tr("Files");
+                icon: @image-url("icons/folder.svg");
                 selected: root.tab == 1;
                 clicked => { root.tab = 1; }
             }
@@ -224,7 +234,7 @@ export component SettingsDialog inherits Dialog {
             background: Theme.border;
         }
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
-        if root.tab == 1: Downloads { horizontal-stretch: 1; }
+        if root.tab == 1: Files { horizontal-stretch: 1; }
         if root.tab == 2: Agents { horizontal-stretch: 1; }
     }
 }

@@ -3,12 +3,19 @@
 use super::Shell;
 use crate::{
     ToastKind, WorkInfo, link,
-    tree::readable,
+    tree::{readable, size},
     with_shell,
-    work::{Job, Outcome},
+    work::{Job, Outcome, Then},
 };
 use inkeeper_core::{
-    extract, files::Problem, key_files, remove, transfer, transfer::Progress, upload,
+    arrange::is_inside,
+    extract::{self, Failure},
+    files::{Entry, Problem, split},
+    key_files,
+    pack::Kind,
+    remove,
+    transfer::{self, Progress},
+    upload,
 };
 use slint::TimerMode;
 use std::{
@@ -18,82 +25,89 @@ use std::{
 };
 
 impl Shell {
-    pub fn download_file(&mut self, id: u32) {
-        if let Some((path, entry)) = self.tree.file(id) {
-            self.start(Job::Download { path, entry });
-        }
+    /// The files an action is for, when the menu of this one was used.
+    pub(super) fn target_files(&self, id: u32) -> Vec<(Vec<u8>, Entry)> {
+        let ids = self.tree.targets(id).into_iter();
+        ids.filter_map(|id| self.tree.file(id)).collect()
     }
 
-    pub fn remove_file(&mut self, id: u32) {
-        if let Some((path, entry)) = self.tree.file(id) {
-            self.start(Job::Remove { path, entry });
+    pub fn download_files(&mut self, id: u32) {
+        for (path, entry) in self.target_files(id) {
+            if !entry.special {
+                self.work.add(Job::Download {
+                    path,
+                    entry,
+                    to: None,
+                    zip: false,
+                });
+            }
         }
+        self.next_job();
     }
 
-    pub fn extract_file(&mut self, id: u32) {
+    pub fn remove_files(&mut self, id: u32) {
+        for (path, entry) in self.target_files(id) {
+            self.work.add(Job::Remove { path, entry });
+        }
+        self.next_job();
+    }
+
+    /// Unpacks an archive into its folder or into a new one beside it.
+    pub fn extract_file(&mut self, id: u32, own_folder: bool) {
         if let Some((path, _)) = self.tree.file(id) {
-            self.start(Job::Extract { path });
+            let folder = (!own_folder).then(|| split(&path).0.to_vec());
+            self.start(Job::Extract { path, folder });
         }
     }
 
-    /// Copies files and folders of this computer into a folder, or into the one a file is in.
-    pub fn upload_files(&mut self, id: u32, from: Vec<PathBuf>) {
-        let Some(folder) = self.tree.folder_of(id) else {
+    pub fn pack_files(&mut self, id: u32, tar: bool) {
+        let files = self.target_files(id).into_iter();
+        let paths: Vec<_> = files.map(|file| file.0).collect();
+        let Some(first) = paths.first() else {
             return;
         };
-        self.tree.open(folder);
-        let Some((folder, _)) = self.tree.file(folder) else {
+        // Into the folder that has all of them, also those that are deeper in it.
+        let (mut folder, name) = split(first);
+        while !paths.iter().all(|path| is_inside(path, folder)) {
+            folder = split(folder).0;
+        }
+        let kind = if tar { Kind::TarGz } else { Kind::Zip };
+        // Several get the name of the folder they are in.
+        let name = match (paths.len(), split(folder).1) {
+            (1, _) | (_, b"") => name,
+            (_, folder) => folder,
+        };
+        let mut names = Vec::new();
+        for path in &paths {
+            let inner = path.strip_prefix(folder).unwrap_or(path);
+            names.push(inner.strip_prefix(b"/").unwrap_or(inner).to_vec());
+        }
+        self.start(Job::Pack {
+            name: [name, kind.ending().as_bytes()].concat(),
+            folder: folder.to_vec(),
+            names,
+            kind,
+        });
+    }
+
+    /// Copies files and folders of this computer into a folder.
+    pub fn upload_files(&mut self, id: u32, from: Vec<PathBuf>) {
+        self.tree.open(id);
+        let Some((folder, _)) = self.tree.file(id) else {
             return;
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
+        let now = now.as_millis() as u64;
         for (place, from) in from.into_iter().enumerate() {
             self.work.add(Job::Upload {
                 from,
                 folder: folder.clone(),
-                number: now.as_millis() as u64 + place as u64,
+                number: now + place as u64,
             });
         }
         self.next_job();
-    }
-
-    /// Files of Windows are above the window. They go into the folder that is below them, or else
-    /// into the chosen one. The tree shows which one it is.
-    pub fn drag_over(&mut self, id: u32) {
-        let id = match id {
-            0 => self.tree.selected().map_or(0, |about| about.id),
-            id => id,
-        };
-        let connected = self.connection.is_some() && self.files.is_some();
-        let folder = self.tree.folder_of(id).filter(|_| connected);
-        self.state(|state| state.set_drop_target(folder.unwrap_or(0) as i32));
-    }
-
-    pub fn drag_ended(&mut self) {
-        self.state(|state| state.set_drop_target(0));
-    }
-
-    pub fn drop_files(&mut self, from: Vec<PathBuf>) {
-        let mut folder = 0;
-        self.state(|state| folder = state.get_drop_target());
-        self.drag_ended();
-        if folder != 0 {
-            self.upload_files(folder as u32, from);
-        }
-    }
-
-    /// Offers a file or a folder to the other windows.
-    #[cfg(windows)]
-    pub fn drag_file(&mut self, id: u32) {
-        if let (Some(connection), Some((path, entry))) = (&self.connection, self.tree.file(id)) {
-            crate::drag_out::start(crate::drag_out::Source {
-                runtime: self.link.handle(),
-                connection: connection.clone(),
-                path,
-                entry,
-            });
-        }
     }
 
     /// Lets the user choose what to upload, for those who do not drag it here.
@@ -123,7 +137,7 @@ impl Shell {
         });
     }
 
-    fn start(&mut self, job: Job) {
+    pub(super) fn start(&mut self, job: Job) {
         self.work.add(job);
         self.next_job();
     }
@@ -158,8 +172,12 @@ impl Shell {
     /// Everything goes on once there is a connection again.
     pub(super) fn pause_work(&mut self) {
         if let Some(job) = self.work.pause() {
-            self.toasts
-                .show(ToastKind::ExtractStopped, readable(&job.path()));
+            let kind = match job {
+                Job::Pack { .. } => ToastKind::PackStopped,
+                Job::Install { .. } => ToastKind::InstallStopped,
+                _ => ToastKind::ExtractStopped,
+            };
+            self.toasts.show(kind, readable(&job.path()));
             self.work.failed = Some(job);
         }
         self.show_work();
@@ -189,33 +207,53 @@ impl Shell {
         let Some(job) = self.work.ended(number) else {
             return;
         };
+        // The answer may be that a program has to be installed first.
+        let outcome = match outcome {
+            Outcome::Extracted(Err(Failure::ToolMissing(tool)))
+            | Outcome::Packed(Err(Failure::ToolMissing(tool))) => {
+                self.ask_install(tool, Then::Work(job));
+                return self.next_job();
+            }
+            Outcome::Installed(result) => {
+                self.installed(result, job);
+                return self.next_job();
+            }
+            outcome => outcome,
+        };
         let path = readable(&job.path());
         if !matches!(outcome, Outcome::Downloaded(_)) {
             self.refresh_files();
         }
-        let message = match outcome {
-            Outcome::Downloaded(Ok(copied)) => {
-                let shown = key_files::shown_path(&copied.path);
-                self.work.finished = Some(copied.path);
-                Some(match copied.skipped {
-                    0 => (ToastKind::Downloaded, shown),
-                    skipped => (ToastKind::DownloadedPartly, skipped.to_string()),
-                })
-            }
-            // What is new or gone shows in the tree.
-            Outcome::Uploaded(Ok(sent)) => {
-                (sent.skipped > 0).then(|| (ToastKind::UploadedPartly, sent.skipped.to_string()))
-            }
-            Outcome::Removed(Ok(())) | Outcome::Extracted(Ok(_)) => None,
-            Outcome::Downloaded(Err(failure)) => Some(not_downloaded(failure, path)),
-            Outcome::Uploaded(Err(failure)) => Some(not_uploaded(failure, &job, path)),
-            Outcome::Removed(Err(failure)) => Some(not_removed(failure, path)),
-            Outcome::Extracted(Err(failure)) => Some(not_extracted(failure, path)),
-        };
+        let message =
+            match outcome {
+                Outcome::Downloaded(Ok(copied)) => {
+                    let shown = key_files::shown_path(&copied.path);
+                    self.work.finished = Some(copied.path);
+                    Some(match copied.skipped {
+                        0 => (ToastKind::Downloaded, shown),
+                        skipped => (ToastKind::DownloadedPartly, skipped.to_string()),
+                    })
+                }
+                // What is new or gone shows in the tree.
+                Outcome::Uploaded(Ok(sent)) => (sent.skipped > 0)
+                    .then(|| (ToastKind::UploadedPartly, sent.skipped.to_string())),
+                Outcome::Removed(Ok(())) | Outcome::Extracted(Ok(_)) => None,
+                Outcome::Packed(Ok(packed)) => (packed.skipped > 0)
+                    .then(|| (ToastKind::PackedPartly, packed.skipped.to_string())),
+                Outcome::Downloaded(Err(failure)) => Some(not_downloaded(failure, path)),
+                Outcome::Uploaded(Err(failure)) => Some(not_uploaded(failure, &job, path)),
+                Outcome::Removed(Err(failure)) => Some(not_removed(failure, path)),
+                Outcome::Extracted(Err(failure)) => Some(not_extracted(failure, path)),
+                Outcome::Packed(Err(failure)) => Some(not_packed(failure, path)),
+                Outcome::Installed(_) => unreachable!("done above"),
+            };
         if let Some((kind, detail)) = message {
             if !matches!(
                 kind,
-                ToastKind::Downloaded | ToastKind::DownloadedPartly | ToastKind::UploadedPartly
+                ToastKind::Downloaded
+                    | ToastKind::DownloadedPartly
+                    | ToastKind::UploadedPartly
+                    | ToastKind::PackedPartly
             ) {
                 self.work.failed = Some(job);
             }
@@ -229,6 +267,12 @@ impl Shell {
             kind: shown.job.kind(),
             name: readable(&shown.job.name()).into(),
             percent: shown.percent,
+            // How large a zip gets is only known at its end.
+            amount: if shown.percent < 0 && shown.done > 0 {
+                size(shown.done).into()
+            } else {
+                "".into()
+            },
             count: shown.done.min(i32::MAX as u64) as i32,
             waiting: shown.waiting as i32,
             running: self.work.is_running(),
@@ -308,9 +352,21 @@ fn not_extracted(failure: extract::Failure, path: String) -> Message {
         Failure::Denied => (ToastKind::ExtractDenied, path),
         Failure::Password => (ToastKind::ExtractPassword, path),
         Failure::DiskFull => (ToastKind::ServerFull, path),
-        Failure::ToolMissing(tool) => (ToastKind::ExtractToolMissing, tool),
-        Failure::Other(reason) | Failure::Gone(reason) => {
+        // Asked about before.
+        Failure::ToolMissing(reason) | Failure::Other(reason) | Failure::Gone(reason) => {
             (ToastKind::ExtractFailed, with_reason(&path, &reason))
+        }
+    }
+}
+
+fn not_packed(failure: extract::Failure, path: String) -> Message {
+    use extract::Failure;
+    match failure {
+        Failure::Denied => (ToastKind::PackDenied, path),
+        Failure::DiskFull => (ToastKind::ServerFull, path),
+        Failure::Password => (ToastKind::PackFailed, path),
+        Failure::ToolMissing(reason) | Failure::Other(reason) | Failure::Gone(reason) => {
+            (ToastKind::PackFailed, with_reason(&path, &reason))
         }
     }
 }

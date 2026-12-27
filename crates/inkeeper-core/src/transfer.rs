@@ -98,14 +98,33 @@ pub async fn download(
         let draft = Draft(place);
         // The copy owns the open file, so it is closed before the draft is renamed or removed.
         copy(files, path, entry.size, file, progress).await?;
-        // Renaming would replace a file, so an empty one takes the name first.
-        let path = unique(to, &name, true, |path| File::create_new(path))?.0;
-        if let Err(error) = fs::rename(&draft.0, &path) {
-            let _ = fs::remove_file(&path);
-            return Err(error.into());
-        }
+        let path = settle(&draft.0, to, &name)?;
         Ok(Copied { path, skipped: 0 })
     }
+}
+
+/// Gives a finished file its name, or the next free one.
+fn settle(draft: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+    // Renaming would replace a file, so an empty one takes the name first.
+    let path = unique(to, name, true, |path| File::create_new(path))?.0;
+    fs::rename(draft, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })?;
+    Ok(path)
+}
+
+/// Moves a finished file into a folder, perhaps on another disk.
+pub(crate) fn bring(from: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(to)?;
+    if let Ok(path) = settle(from, to, name) {
+        return Ok(path);
+    }
+    let draft = unique(to, &format!("{name}.inkeeper-part"), false, |path| {
+        File::create_new(path)
+    })?;
+    let draft = Draft(draft.0);
+    fs::copy(from, &draft.0)?;
+    settle(&draft.0, to, name)
 }
 
 struct Job {

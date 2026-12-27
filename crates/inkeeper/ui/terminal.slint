@@ -231,6 +231,7 @@ component Screen inherits Rectangle {
             MenuItem {
                 index: 2;
                 label: @tr("Select all");
+                icon: @image-url("icons/select-all.svg");
                 chosen => { Actions.select-all-in-terminal(); }
             }
         }
