@@ -1,8 +1,9 @@
 //! What runs on the server while a Minecraft is set up, and the scripts that stay there.
 
-/// Comes after `extract::PYTHON`. The first argument is the step. The input begins with the API key, or an empty line, and with the
-/// files to fetch: a flag, the sum, the name and the address of each, separated by tabs, up to a line
-/// with a dot. Then it stays open: when it ends, the user has cancelled or the connection is lost, and
+/// Comes after `extract::PYTHON`, `UPDATE` and `RUNNING`. The first argument is the step. The input begins with
+/// the API key and with what `inkeeper.json` has to say, both may be an empty line. Then come the files
+/// to fetch: a flag, the sum, the name and the address of each, separated by tabs, up to a line with a
+/// dot. Then it stays open: when it ends, the user has cancelled or the connection is lost, and
 /// everything stops and the draft goes.
 pub(super) const SETUP: &str = r#"
 export LC_ALL=C
@@ -14,6 +15,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 fail() { echo "$1" >&2; exit "${2:-1}"; }
 
 IFS= read -r key
+IFS= read -r about
 list=
 while IFS= read -r line && [ "$line" != . ]; do
   list="$list$line
@@ -147,6 +149,32 @@ main() {
     echo "starts $starts" ;;
   mods)
     fetch "$draft/mods" ;;
+  # Which files a pack has brought, as they are before anybody changes them.
+  remember)
+    rm -f "$draft/.failed"
+    python3 -I -X utf8 -c "$UPDATE" remember "$draft" || exit 1 ;;
+  listed)
+    [ ! -f "$1/.inkeeper-files" ] || echo "list $1/.inkeeper-files" ;;
+  names)
+    python3 -I -X utf8 -c "$UPDATE" names "$1" "$draft" "$2" || exit 1 ;;
+  # What is in the old folder and does not come from the pack goes into the new one.
+  merge)
+    python3 -I -X utf8 -c "$UPDATE" merge "$1" "$draft" "$2" "$3" "$4" || exit 1 ;;
+  # The new folder takes the place of the old one, which stays as a copy.
+  swap)
+    (cd "$1" && running) && fail "it was started again meanwhile"
+    mkdir -p "$base/backups" || exit 1
+    name=${1##*/}-$(date +%Y-%m-%d) number=1
+    place=$base/backups/$name
+    while [ -e "$place" ]; do
+      number=$((number + 1))
+      place=$base/backups/$name-$number
+    done
+    # Between these two there is no server, so nothing may stop them.
+    trap '' TERM
+    mv -- "$1" "$place" || exit 1
+    mv -- "$draft" "$1" || { mv -- "$place" "$1"; exit 1; }
+    echo "backup $place" ;;
   # One more mod for a server that is there. None of its files is replaced.
   add)
     fetch "$draft"
@@ -155,20 +183,26 @@ main() {
       [ -e "$1/mods/${file##*/}" ] || mv "$file" "$1/mods/" || exit 1
     done
     rm -rf -- "$draft"
-    printf '%s\n' "$2" > "$1/.inkeeper.new" && mv "$1/.inkeeper.new" "$1/inkeeper.json" ;;
+    # What was taken out before is there again.
+    printf '%s\n' "$2" | while IFS= read -r name; do
+      [ -z "$name" ] || rm -f -- "$1/mods-removed/$name"
+    done
+    printf '%s\n' "$about" > "$1/.inkeeper.new" && mv "$1/.inkeeper.new" "$1/inkeeper.json" ;;
+  scripts)
+    cd "$draft" || exit 1
+    printf '%s\n' "$about" > inkeeper.json
+    printf '%s' "$1" > start.sh
+    printf '%s' "$2" > stop.sh
+    chmod 755 start.sh stop.sh
+    rm -f .failed
+    mkdir -p logs mods ;;
   finish)
     cd "$draft" || exit 1
-    printf '%s\n' "$2" > inkeeper.json
-    printf '%s' "$3" > start.sh
-    printf '%s' "$4" > stop.sh
-    chmod 755 start.sh stop.sh
     echo "eula=true" > eula.txt
     [ -f server.properties ] || echo "motd=$1" > server.properties
     grep -v '^server-port=' server.properties > .properties
-    echo "server-port=$5" >> .properties
+    echo "server-port=$2" >> .properties
     mv .properties server.properties
-    rm -f .failed
-    mkdir -p logs mods
     place=$base/$1 number=1
     while [ -e "$place" ]; do
       number=$((number + 1))
@@ -195,6 +229,130 @@ wait $work
 status=$?
 kill $watch 2>/dev/null
 exit $status
+"#;
+
+/// Brings a new version of a pack together with what has grown in the old folder. Sums tell what the
+/// owner has changed: what is as the pack had brought it belongs to the pack, all the rest stays.
+pub(super) const UPDATE: &str = r#"
+UPDATE='
+import hashlib, json, os, re, shutil, sys, time
+
+LIST, ASIDE = ".inkeeper-files", "new-from-pack"
+# The loader and the game bring these themselves, or nobody misses them.
+FRESH = {"libraries", "versions", ".fabric", "logs", "crash-reports", ".console", ".server.pid", "inkeeper.json", ASIDE}
+
+def files(folder):
+    for place, inner, names in os.walk(folder):
+        links = [name for name in inner if os.path.islink(os.path.join(place, name))]
+        for path in (os.path.join(place, name) for name in names + links):
+            if os.path.islink(path) or os.path.isfile(path):
+                yield os.path.relpath(path, folder).replace(os.sep, "/")
+
+def sum_of(path):
+    if os.path.islink(path):
+        return "link to " + os.readlink(path)
+    found = hashlib.sha1()
+    with open(path, "rb") as file:
+        for part in iter(lambda: file.read(1 << 20), b""):
+            found.update(part)
+    return found.hexdigest()
+
+def read(path):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
+        return file.read()
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
+        file.write(text)
+
+def remember(folder):
+    ours = {LIST, "start.sh", "stop.sh"}
+    write(os.path.join(folder, LIST), json.dumps({
+        one: sum_of(os.path.join(folder, one)) for one in files(folder) if one not in ours}))
+
+def names(old, new, listed):
+    def say(word, names):
+        for name in sorted(names):
+            if "\n" not in name:
+                print(word, name)
+    def inside(folder, name):
+        try:
+            return os.listdir(os.path.join(folder, name))
+        except OSError:
+            return []
+    say("was", [one[5:] for one in json.loads(read(listed)) if one.startswith("mods/") and one.count("/") == 1])
+    say("has", inside(old, "mods"))
+    say("off", inside(old, "mods-removed"))
+    say("new", inside(new, "mods"))
+
+def merge(old, new, listed, leave, drop):
+    before, now = json.loads(read(listed)), json.loads(read(os.path.join(new, LIST)))
+    leave = set(leave.split("\n"))
+    top = lambda one: one.split("/")[0]
+    def stays(one):
+        is_program = "/" not in one and one.endswith(".jar")
+        return not (top(one) in FRESH or one.startswith(".inkeeper") or is_program or one in leave)
+
+    for name in filter(None, drop.split("\n")):
+        os.makedirs(os.path.join(new, "mods-removed"), exist_ok=True)
+        os.replace(os.path.join(new, "mods", name), os.path.join(new, "mods-removed", name))
+    # A world belongs to those who play in it, whatever the pack brings.
+    worlds = {one for one in os.listdir(old) if os.path.isfile(os.path.join(old, one, "level.dat"))}
+    for world in worlds:
+        shutil.rmtree(os.path.join(new, world), ignore_errors=True)
+    # What the owner has deleted does not come back.
+    for one in before:
+        there = os.path.join(new, one)
+        if one in now and stays(one) and top(one) not in worlds and not os.path.lexists(os.path.join(old, one)):
+            if os.path.lexists(there):
+                os.remove(there)
+
+    todo, both = [], set()
+    for one in filter(stays, files(old)):
+        if top(one) not in worlds and one != "start.sh":
+            is_now = sum_of(os.path.join(old, one))
+            if before.get(one) == is_now:
+                continue
+            if now.get(one) not in (None, before.get(one), is_now):
+                both.add(one)
+        todo.append(one)
+    # The new loader is started in another way. All the rest of the script may be the work of the owner.
+    start = os.path.join(new, "start.sh")
+    if "start.sh" in todo:
+        way = re.compile(r"@libraries/\S+|-jar \S+")
+        theirs, ours = read(os.path.join(old, "start.sh")), read(start)
+        if len(way.findall(theirs)) == len(way.findall(ours)) == 1:
+            write(start, way.sub(lambda _: way.search(ours).group(), theirs))
+            todo.remove("start.sh")
+        else:
+            both.add("start.sh")
+
+    sizes = {one: os.lstat(os.path.join(old, one)).st_size for one in todo}
+    if shutil.disk_usage(new).free < sum(sizes.values()) + (256 << 20):
+        sys.exit("No space left on device")
+    print("of", sum(sizes.values()), flush=True)
+    done = told = 0
+    for one in todo:
+        here, there = os.path.join(old, one), os.path.join(new, one)
+        os.makedirs(os.path.dirname(there), exist_ok=True)
+        if one in both:
+            aside = os.path.join(new, ASIDE, one)
+            os.makedirs(os.path.dirname(aside), exist_ok=True)
+            os.replace(there, aside)
+        elif os.path.isdir(there) and not os.path.islink(there):
+            shutil.rmtree(there)
+        elif os.path.lexists(there):
+            os.remove(there)
+        shutil.copy2(here, there, follow_symlinks=False)
+        done += sizes[one]
+        if time.time() - told > 0.3:
+            told = time.time()
+            print("at", done, flush=True)
+    for one in sorted(both):
+        print("kept", one.replace("\n", " "))
+
+{"remember": remember, "names": names, "merge": merge}[sys.argv[1]](*sys.argv[2:])
+'
 "#;
 
 /// Functions of the scripts that stay, which are also used to look after a server from here.

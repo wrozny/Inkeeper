@@ -180,16 +180,22 @@ impl Tools {
         }
         let server = servers::find(arguments.text("server")?, access)?;
         worked_on(server.id);
-        let link = self.links.get(&server).await?;
-        match name {
-            "list_files" => list_files(&link, &arguments).await,
-            "read_file" => read_file(&link, &arguments).await,
-            "edit_file" => edit_file(&link, &arguments).await,
-            "write_file" => write_file(&link, &arguments).await,
-            "delete" => delete(&link, &arguments).await,
-            "run_command" => run_command(&link, &arguments).await,
-            "download" => fetch(&link, &arguments).await,
-            _ => send(&link, &arguments).await,
+        let work = async {
+            let link = self.links.get(&server).await?;
+            match name {
+                "list_files" => list_files(&link, &arguments).await,
+                "read_file" => read_file(&link, &arguments).await,
+                "edit_file" => edit_file(&link, &arguments).await,
+                "write_file" => write_file(&link, &arguments).await,
+                "delete" => delete(&link, &arguments).await,
+                "run_command" => run_command(&link, &arguments).await,
+                "download" => fetch(&link, &arguments).await,
+                _ => send(&link, &arguments).await,
+            }
+        };
+        tokio::select! {
+            answer = work => answer,
+            why = servers::taken_away(server.id, access) => Err(why),
         }
     }
 
@@ -533,14 +539,20 @@ async fn send(link: &Arc<Link>, arguments: &Arguments<'_>) -> Answer {
     let progress = Progress::default();
     // A cancelled call must not leave half a file behind.
     let mut unfinished = Unfinished(Some((link.clone(), upload::draft(&from, &folder, number))));
-    let sent = upload(&link.files, &from, &folder, number, &progress).await;
+    let both = upload::Taken::KeepBoth;
+    let sent = upload(&link.files, &from, &folder, number, both, &progress).await;
     unfinished.0 = None;
     let sent = sent.map_err(|why| match why {
         upload::Failure::Server(why) => problem(&folder, &why),
         upload::Failure::DiskFull => "The disk of the server is full".into(),
         upload::Failure::Unreadable(reason) => format!("{}: {reason}", from.display()),
     })?;
-    Ok(done(readable(&sent.path), sent.skipped))
+    let mut said = done(readable(&sent.path), sent.skipped.len());
+    for name in sent.skipped {
+        said.push('\n');
+        said.push_str(&name);
+    }
+    Ok(said)
 }
 
 struct Unfinished(Option<(Arc<Link>, Vec<u8>)>);

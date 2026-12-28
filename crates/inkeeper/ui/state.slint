@@ -14,8 +14,17 @@ export enum ToastKind {
     open-failed, open-denied, open-missing, open-too-big, open-no-text,
     setup-done, setup-failed, setup-offline, setup-key, setup-processor, setup-no-version, setup-blocked,
     setup-full, setup-download, setup-stopped, mods-added, mod-there, switch-failed,
+    setup-updated, update-kept, update-stopped,
 }
-export struct ToastRow { id: int, kind: ToastKind, detail: string }
+export struct ToastRow {
+    id: int,
+    kind: ToastKind,
+    detail: string,
+    // How many things it is about, when the detail names only the first.
+    count: int,
+    // The same trouble has another title when a server was only to be updated.
+    updating: bool,
+}
 
 export struct ServerRow { id: int, name: string, address: string, agents: int }
 // What the form edits. The id is 0 for a new server.
@@ -41,7 +50,7 @@ export struct FileRow {
     // The folder that an archive would get for itself; empty for one that holds a single file.
     archive: bool, own-folder: string,
 }
-export enum WorkKind { download, upload, remove, extract, pack, install, set-up, add-mod }
+export enum WorkKind { download, upload, remove, extract, pack, install, set-up, update, add-mod }
 // The percentage is -1 while it is unknown; then the amount says how much has come so far. The count
 // is for deleting, the step for setting something up. Without a name there is no work.
 export struct WorkInfo {
@@ -56,7 +65,19 @@ export enum FileMove { up, down, page-up, page-down, first, last, into, out }
 // What happens to files that were dropped. Another program does not say where it puts them.
 export enum DropKind { upload, download, move, hand-over }
 // The name is that of the first one. A folder comes as a zip.
-export struct DropInfo { kind: DropKind, name: string, count: int, place: string, zip: bool }
+// `taken` counts those whose name the folder has already, and `taken-names` has a line for each.
+export struct DropInfo {
+    kind: DropKind,
+    name: string,
+    count: int,
+    place: string,
+    zip: bool,
+    taken: int,
+    taken-names: string,
+    taken-folder: bool,
+}
+// Keeping both gives the new ones a number, and skipping leaves out those whose name is taken.
+export enum DropAnswer { cancel, keep-both, replace, skip }
 
 export enum NameKind { new-file, new-folder, rename, unpack }
 export enum NameProblem { none, missing, invalid }
@@ -69,7 +90,13 @@ export struct InstallInfo { tool: string, name: string, packs: bool, sets-up: bo
 // Something an addon has set up on the server. The detail says what it is, the address where it can be
 // reached. The actions call it by its folder.
 export enum SetupState { off, starting, on, busy }
-export struct SetupRow { folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool }
+// The pack is the modpack with its version, and newer the name of a newer version, if there is one.
+export struct SetupRow {
+    folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
+    pack: string, newer: string,
+}
+// A file in the folder of the mods, or one that was taken out and can be put back.
+export struct ModRow { file: string, removed: bool }
 // The kind is its place in the list of the dialog, the memory in the list of `State`.
 export struct SetupDraft { kind: int, name: string, game: string, memory: int, project: int }
 // A modpack or a mod of CurseForge.
@@ -87,6 +114,8 @@ export enum SaveProblem {
 }
 // Places in a text, in the way of `TextInput`. -1 when there is none.
 export struct Found { start: int, end: int }
+// The text without the last change, and where the cursor belongs. Nothing was found when there is none.
+export struct Undone { found: bool, text: string, at: int }
 
 export struct TerminalTab { id: int, title: string, ended: bool }
 // Letters in a row that look the same.
@@ -155,6 +184,10 @@ export global State {
     // Until the server has answered for the first time.
     in property <bool> setups-busy;
     in property <string> setups-problem;
+    // Those of one setup, and why they cannot be shown.
+    in property <[ModRow]> mods;
+    in property <bool> mods-busy;
+    in property <string> mods-problem;
     in property <[string]> memory-choices;
     in property <[string]> games;
     in property <bool> games-busy;
@@ -170,6 +203,9 @@ export global State {
     // The agents that are using Inkeeper right now, and how to register it with one.
     in property <[AgentInfo]> agents;
     in property <string> agent-command;
+    // The same for clients with a file of settings in JSON.
+    in property <string> agent-entry;
+    in property <bool> agent-program-missing;
 
     in property <EditorInfo> editor;
     // The text as it is on the server.
@@ -186,6 +222,14 @@ export global State {
     in property <int> terminal;
     in property <[TerminalLine]> terminal-lines;
     in property <TerminalPaint> terminal-paint;
+    // Rises when lines are pasted that the shell would run at once.
+    in-out property <int> asks-paste;
+    in property <int> paste-lines;
+    in property <string> paste-text;
+    // Rises when a terminal is to be closed in which a program runs. Its name may be unknown.
+    in-out property <int> asks-leave;
+    in property <int> leaving;
+    in property <string> running;
 }
 
 export global Actions {
@@ -247,8 +291,8 @@ export global Actions {
     callback drag-ended();
     // The pointer leaves the window with them.
     callback drag-out(int);
-    // Whether to go on, and never to ask again.
-    callback answer-drop(bool, bool);
+    // What to do, and never to ask again.
+    callback answer-drop(DropAnswer, bool);
     callback choose-asking(bool);
     // Stops the job that runs; the next one starts.
     callback cancel-work();
@@ -257,6 +301,14 @@ export global Actions {
     callback look-at-setups();
     // Starts it, or stops it.
     callback switch-setup(string, bool);
+    // Brings its modpack to the newest version.
+    callback update-setup(string);
+    // Fills `State.mods` for a setup.
+    callback look-at-mods(string);
+    // Leaves only those with this text in their name.
+    callback find-mods(string);
+    // Puts a mod back, or takes it out.
+    callback switch-mod(string, string, bool);
     // Fills `State.games` for a kind.
     callback find-games(int);
     // Modpacks, or mods that fit to the setup in this folder.
@@ -287,6 +339,10 @@ export global Actions {
     pure callback find(string, string, int, bool) -> Found;
     // The text with a tab in the place of what stands between two offsets.
     callback insert-tab(string, int, int) -> string;
+    // Remembers what is changed in the text. Undoing goes forward again with `true`.
+    callback start-history(string);
+    callback note-change(string);
+    callback undo(bool) -> Undone;
     pure callback count-lines(string) -> int;
     // The numbers of so many lines from this one on, below each other.
     pure callback line-numbers(int, int) -> string;
@@ -294,11 +350,16 @@ export global Actions {
     // Starts in the folder of a file, with 0 in the home folder.
     callback new-terminal(int);
     callback open-terminal(int);
+    // The first one asks before if a program is running.
+    callback leave-terminal(int);
     callback close-terminal(int);
     // Columns and lines that fit.
     callback resize-terminal(int, int);
     callback terminal-key(TerminalKey) -> bool;
     callback paste-in-terminal(string);
+    callback answer-paste(bool);
+    // The width of the files and the height of the terminal, once the user has changed them.
+    callback keep-sizes(float, float);
     // Positive goes back into the history.
     callback scroll-terminal(int);
     callback page-terminal(bool);

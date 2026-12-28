@@ -21,6 +21,8 @@ export global SetupStep {
         : State.work.step == 3 ? @tr("Installing the game…")
         : State.work.step == 4 ? @tr("Downloading mods…")
         : State.work.step == 5 ? @tr("Finishing…")
+        : State.work.step == 6 ? @tr("Stopping the server…")
+        : State.work.step == 7 ? @tr("Copying the world and your files…")
         : @tr("Preparing…");
 }
 
@@ -196,13 +198,14 @@ component FileLine inherits Rectangle {
 
 // What is being done with the files, below the tree.
 component WorkStrip inherits Rectangle {
+    property <bool> sets-up: State.work.kind == WorkKind.set-up || State.work.kind == WorkKind.update;
     property <string> progress: !State.work.running ? @tr("Waiting for the connection")
         : State.work.kind == WorkKind.remove && State.work.count > 0 ? @tr("Deleted: {}", State.work.count)
         : State.work.kind == WorkKind.extract ? @tr("Unpacking on the server…")
         : State.work.kind == WorkKind.pack ? @tr("Packing on the server…")
         : State.work.kind == WorkKind.install ? @tr("Installing on the server…")
-        : State.work.kind == WorkKind.set-up && State.work.percent <= 0 ? SetupStep.text
-        : State.work.kind == WorkKind.set-up ? @tr("{0} {1}%", SetupStep.text, State.work.percent)
+        : root.sets-up && State.work.percent <= 0 ? SetupStep.text
+        : root.sets-up ? @tr("{0} {1}%", SetupStep.text, State.work.percent)
         : State.work.amount != "" ? @tr("{} so far", State.work.amount)
         : State.work.percent < 0 ? @tr("Starting…")
         : @tr("{}%", State.work.percent);
@@ -212,6 +215,7 @@ component WorkStrip inherits Rectangle {
         : State.work.kind == WorkKind.pack ? @tr("Packing {}", State.work.name)
         : State.work.kind == WorkKind.install ? @tr("Installing {}", State.work.name)
         : State.work.kind == WorkKind.set-up ? @tr("Setting up {}", State.work.name)
+        : State.work.kind == WorkKind.update ? @tr("Updating {}", State.work.name)
         : State.work.kind == WorkKind.add-mod ? @tr("Adding {}", State.work.name)
         : @tr("Downloading {}", State.work.name);
     height: 58px;
@@ -457,18 +461,23 @@ export component FilesPane inherits Rectangle {
     property <int> reveals: State.reveals;
     changed reveals => { root.reveal(State.reveal-row); }
 
-    // Near the ends of the list a drag moves it.
+    // Near the ends of the list a drag moves it, a little with every call.
+    public function scroll-near(x: length, y: length) {
+        root.scroll-at(x - list.absolute-position.x, y - list.absolute-position.y);
+    }
+    function scroll-at(x: length, y: length) {
+        if x > 0px && x < list.width && y > 0px && y < list.visible-height {
+            if y < Theme.row {
+                list.content-y = min(0px, list.content-y + Theme.row / 2);
+            } else if y > list.visible-height - Theme.row && list.content-height > list.visible-height {
+                list.content-y = max(list.visible-height - list.content-height, list.content-y - Theme.row / 2);
+            }
+        }
+    }
     Timer {
         interval: 60ms;
-        property <length> place: Drag.y - list.absolute-position.y;
-        running: Drag.active && Drag.x < root.absolute-position.x + root.width
-            && ((self.place > 0px && self.place < Theme.row && list.content-y < 0px)
-                || (self.place > list.visible-height - Theme.row && self.place < list.visible-height
-                    && list.content-y + list.content-height > list.visible-height));
-        triggered => {
-            list.content-y = self.place < list.visible-height / 2 ? min(0px, list.content-y + Theme.row / 2)
-                : max(list.visible-height - list.content-height, list.content-y - Theme.row / 2);
-        }
+        running: Drag.active;
+        triggered => { root.scroll-near(Drag.x, Drag.y); }
     }
 
     function move(direction: FileMove, more: bool) {

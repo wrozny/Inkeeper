@@ -66,6 +66,8 @@ pub struct Shell {
     terminals: terminals::Terminals,
     /// What was dropped and waits for an answer.
     question: Option<drops::Question>,
+    /// The file below what is being dragged. A folder opens when the pointer rests there.
+    rest: drops::Rest,
     /// What was made on the server and is chosen once the tree has it.
     awaited: Option<Vec<u8>>,
     setups: setups::Setups,
@@ -111,15 +113,9 @@ impl Shell {
         };
         let names = language::LANGUAGES.map(|(_, name)| SharedString::from(name));
         State::get(app).set_languages(ModelRc::from(names));
-        // The MCP server is installed next to the window.
-        let program = std::env::current_exe().unwrap_or_default();
-        let program =
-            program.with_file_name(format!("inkeeper-mcp{}", std::env::consts::EXE_SUFFIX));
-        let command = format!(
-            "claude mcp add --scope user inkeeper -- \"{}\"",
-            program.display()
-        );
-        State::get(app).set_agent_command(command.into());
+        let program = agents::program();
+        State::get(app).set_agent_command(agents::command(&program).into());
+        State::get(app).set_agent_entry(agents::entry(&program).into());
         let mut shell = Self {
             app: app.as_weak(),
             toasts,
@@ -137,6 +133,7 @@ impl Shell {
             editor: editor::Editor::default(),
             terminals: terminals::Terminals::default(),
             question: None,
+            rest: drops::Rest::default(),
             awaited: None,
             setups: setups::Setups::default(),
             look: None,
@@ -150,6 +147,7 @@ impl Shell {
             state.set_terminal_lines(shell.terminal_lines());
         });
         shell.show_settings();
+        shell.show_sizes();
         shell.show_key();
         shell.show_servers();
         match shell.servers.current().map(|server| server.id) {
@@ -230,6 +228,25 @@ impl Shell {
         }
     }
 
+    /// The parts of the window as the user has pulled them.
+    pub fn keep_sizes(&mut self, files_width: f32, terminal_height: f32) {
+        self.settings.files_width = files_width;
+        self.settings.terminal_height = terminal_height;
+        self.save_settings();
+    }
+
+    fn show_sizes(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if self.settings.files_width > 0. {
+            app.set_files_width(self.settings.files_width);
+        }
+        if self.settings.terminal_height > 0. {
+            app.set_terminal_height(self.settings.terminal_height);
+        }
+    }
+
     fn show_settings(&self) {
         let code = match self.settings.language.as_str() {
             "" => language::of_windows(),
@@ -266,7 +283,10 @@ impl Shell {
                         .show(ToastKind::DownloadFailed, error.to_string());
                 }
             }
-            Some(_) => self.try_again(),
+            Some(kind @ (ToastKind::OpenTooBig | ToastKind::OpenNoText)) => {
+                self.download_refused(kind);
+            }
+            Some(kind) => self.try_again(kind),
             None => {}
         }
     }
@@ -454,6 +474,7 @@ impl Shell {
             })
             .collect();
         self.state(|state| {
+            state.set_agent_program_missing(!agents::program().is_file());
             if !state.get_agents().iter().eq(agents.iter().cloned()) {
                 state.set_agents(ModelRc::from(Rc::new(VecModel::from(agents))));
             }

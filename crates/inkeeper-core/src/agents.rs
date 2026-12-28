@@ -5,7 +5,7 @@ use crate::home;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -39,6 +39,29 @@ pub fn announce(agent: &Agent) -> io::Result<()> {
 
 pub fn leave() {
     let _ = fs::remove_file(own());
+}
+
+/// The MCP server, which is installed next to the program that runs now.
+pub fn program() -> PathBuf {
+    let own = std::env::current_exe().unwrap_or_default();
+    own.with_file_name(format!("inkeeper-mcp{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Registers it with Claude Code.
+pub fn command(program: &Path) -> String {
+    format!(
+        "claude mcp add --scope user inkeeper -- \"{}\"",
+        program.display()
+    )
+}
+
+/// The entry that most other clients take in their settings.
+pub fn entry(program: &Path) -> String {
+    let program = program.display().to_string();
+    let entry = serde_json::json!({
+        "mcpServers": { "inkeeper": { "command": program, "args": [] } }
+    });
+    serde_json::to_string_pretty(&entry).expect("JSON of texts")
 }
 
 /// Those that are there, in the order in which they have started. Forgets the others.

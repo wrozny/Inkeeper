@@ -1,11 +1,14 @@
 //! What is being done with the files of the server: one thing at a time, the others wait.
 
-use crate::WorkKind;
+use crate::{ToastKind, WorkKind};
 use inkeeper_core::{
     extract,
     files::{Entry, join},
     pack, remove,
-    setups::minecraft::{self, Minecraft, Order},
+    setups::{
+        minecraft::{self, Minecraft, Order, Step},
+        update::Updated,
+    },
     tools, transfer, upload,
 };
 use std::{
@@ -30,6 +33,7 @@ pub enum Job {
         from: PathBuf,
         folder: Vec<u8>,
         number: u64,
+        taken: upload::Taken,
     },
     Remove {
         path: Vec<u8>,
@@ -59,6 +63,11 @@ pub enum Job {
         order: Order,
         key: Option<String>,
     },
+    /// To the newest version of its modpack.
+    Update {
+        to: Box<Minecraft>,
+        key: Option<String>,
+    },
     /// The name is that of the project.
     AddMod {
         to: Box<Minecraft>,
@@ -84,6 +93,7 @@ pub enum Outcome {
     Packed(Result<pack::Packed, extract::Failure>),
     Installed(Result<(), tools::Failure>),
     SetUp(Result<Minecraft, minecraft::Failure>),
+    Updated(Result<Updated, minecraft::Failure>),
     ModAdded(Result<Vec<String>, minecraft::Failure>),
 }
 
@@ -97,6 +107,7 @@ impl Job {
             Self::Pack { .. } => WorkKind::Pack,
             Self::Install { .. } => WorkKind::Install,
             Self::SetUp { .. } => WorkKind::SetUp,
+            Self::Update { .. } => WorkKind::Update,
             Self::AddMod { .. } => WorkKind::AddMod,
         }
     }
@@ -110,6 +121,7 @@ impl Job {
             Self::Pack { folder, name, .. } => join(folder, name),
             Self::Install { tool, .. } => tool.clone().into_bytes(),
             Self::SetUp { order, .. } => order.name.clone().into_bytes(),
+            Self::Update { to, .. } => to.about.name.clone().into_bytes(),
             Self::AddMod { name, .. } => name.clone().into_bytes(),
             Self::Upload { from, .. } => from.display().to_string().into_bytes(),
         }
@@ -121,7 +133,10 @@ impl Job {
                 let name = from.file_name().unwrap_or(from.as_os_str());
                 name.to_string_lossy().into_owned().into_bytes()
             }
-            Self::Install { .. } | Self::SetUp { .. } | Self::AddMod { .. } => self.path(),
+            Self::Install { .. }
+            | Self::SetUp { .. }
+            | Self::Update { .. }
+            | Self::AddMod { .. } => self.path(),
             job => inkeeper_core::files::split(&job.path()).1.to_vec(),
         }
     }
@@ -139,8 +154,8 @@ pub struct Work {
     queue: VecDeque<Job>,
     running: Option<Running>,
     last: u64,
-    /// For the button that tries again.
-    pub failed: Option<Job>,
+    /// For the button that tries again, with the message that has it.
+    failed: Vec<(ToastKind, Job)>,
     /// For the button that shows it.
     pub finished: Option<PathBuf>,
 }
@@ -200,6 +215,7 @@ impl Work {
                     | Job::Pack { .. }
                     | Job::Install { .. }
                     | Job::SetUp { .. }
+                    | Job::Update { .. }
                     | Job::AddMod { .. }
             )
         };
@@ -214,11 +230,31 @@ impl Work {
         job
     }
 
+    /// Keeps what has failed as long as its message is there. `others` tells whether the message has
+    /// been about others as well.
+    pub fn keep_failed(&mut self, kind: ToastKind, job: Job, others: bool) {
+        if !others {
+            self.failed.retain(|failed| failed.0 != kind);
+        }
+        self.failed.push((kind, job));
+    }
+
+    pub fn take_failed(&mut self, kind: ToastKind) -> Vec<Job> {
+        let mut jobs = Vec::new();
+        self.failed.retain(|failed| {
+            if failed.0 == kind {
+                jobs.push(failed.1.clone());
+            }
+            failed.0 != kind
+        });
+        jobs
+    }
+
     /// Forgets everything and tells whether something was unfinished.
     pub fn clear(&mut self) -> bool {
         let unfinished = !self.queue.is_empty();
         self.pause();
-        self.failed = None;
+        self.failed.clear();
         self.queue.clear();
         unfinished
     }
@@ -242,6 +278,24 @@ impl Work {
             step,
             waiting: self.queue.len() - 1,
         })
+    }
+
+    /// Whether the Minecraft in this folder is being updated, or will be.
+    pub fn updates(&self, folder: &str) -> bool {
+        let is_it = |job: &Job| matches!(job, Job::Update { to, .. } if to.folder == folder);
+        self.queue.iter().any(is_it)
+    }
+
+    /// The Minecraft that has been stopped to update it.
+    pub fn stopped(&self) -> Option<&Minecraft> {
+        let shown = self.shown()?;
+        let stopped = [Step::Stop, Step::Copy].map(|step| step as u32);
+        match shown.job {
+            Job::Update { to, .. } if stopped.contains(&shown.step) => Some(to)
+                .filter(|to| to.state != minecraft::State::Off)
+                .map(|to| &**to),
+            _ => None,
+        }
     }
 
     pub fn is_running(&self) -> bool {

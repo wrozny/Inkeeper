@@ -127,7 +127,7 @@ impl Screen {
     }
 
     pub fn scroll(&mut self, lines: i32) {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+        if self.is_full() {
             // Programs that fill the screen have no history; they scroll by themselves.
             let key = if lines > 0 {
                 Key::UpArrow
@@ -166,11 +166,27 @@ impl Screen {
         bytes_of(text, held, self.term.mode().contains(TermMode::APP_CURSOR))
     }
 
+    /// Whether the shell would run lines of this text at once, without anyone pressing Enter.
+    pub fn would_run(&self, text: &str) -> bool {
+        let takes_text = TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN;
+        !self.term.mode().intersects(takes_text) && text.trim_end().contains(['\n', '\r'])
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
     pub fn paste(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
         let bracketed = self.term.mode().contains(TermMode::BRACKETED_PASTE);
+        // The end of a single line would run it as well.
+        let text = if bracketed || self.is_full() || self.would_run(text) {
+            text
+        } else {
+            text.trim_end_matches(['\n', '\r'])
+        };
         let text = pasted(text, bracketed);
         self.term.scroll_display(Scroll::Bottom);
         self.send(text.into_bytes());
@@ -617,6 +633,24 @@ mod tests {
         assert_eq!(
             bytes_of(&key(Key::Control), held(true, false, false), false),
             None
+        );
+    }
+
+    #[test]
+    fn only_several_lines_run_by_themselves() {
+        let (mut screen, mut sent) = screen();
+        assert!(screen.would_run("a\nb") && screen.would_run("a\r\nb\r\n"));
+        assert!(!screen.would_run("a\r\n"));
+        screen.paste("a\r\n");
+        assert!(matches!(sent.try_recv(), Ok(Input::Data(data)) if data == b"a"));
+        screen.paste("a\nb\n");
+        assert!(matches!(sent.try_recv(), Ok(Input::Data(data)) if data == b"a\rb\r"));
+        // The shell shows the text and waits for Enter.
+        screen.feed(b"\x1b[?2004h");
+        assert!(!screen.would_run("a\nb"));
+        screen.paste("a\n");
+        assert!(
+            matches!(sent.try_recv(), Ok(Input::Data(data)) if data == b"\x1b[200~a\r\x1b[201~")
         );
     }
 

@@ -341,7 +341,8 @@ pub struct Greg {
     pub forge: String,
 }
 
-pub async fn terrafirmagreg() -> Result<Greg, Failure> {
+/// The newest version, or one of an earlier day.
+pub async fn terrafirmagreg(version: Option<&str>) -> Result<Greg, Failure> {
     #[derive(Deserialize)]
     struct Release {
         tag_name: String,
@@ -355,8 +356,10 @@ pub async fn terrafirmagreg() -> Result<Greg, Failure> {
         #[serde(default)]
         digest: Option<String>,
     }
-    let url = "https://api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases/latest";
-    let release: Release = web::json(url, None).await?;
+    let which = version.map_or("latest".into(), |tag| format!("tags/{}", web::encode(tag)));
+    let url =
+        format!("https://api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases/{which}");
+    let release: Release = web::json(&url, None).await?;
     let find = |ending: &str| release.assets.iter().find(|one| one.name.ends_with(ending));
     let pack = find("-serverpack.zip").ok_or(Failure::Missing)?;
     // Made for Docker, but it says in a few lines what the pack runs on.

@@ -126,12 +126,15 @@ component Agents inherits Rectangle {
                         alignment: center;
                         Heading { text: @tr("Connected agents"); }
                     }
-                    TextButton {
+                    // What does not start needs no instruction.
+                    if !State.agent-program-missing: TextButton {
                         label: root.copied ? @tr("Copied") : @tr("Copy instruction");
                         icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
                         clicked => {
-                            clipboard.text = @tr("Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run the command below. Any other MCP client starts the same program over stdio, without arguments.")
+                            clipboard.text = @tr("Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run this command:")
                                 + "\n\n" + State.agent-command + "\n\n"
+                                + @tr("Any other MCP client takes this entry in its settings:")
+                                + "\n\n" + State.agent-entry + "\n\n"
                                 + @tr("Then start a new conversation and call list_servers.");
                             clipboard.select-all();
                             clipboard.copy();
@@ -139,7 +142,12 @@ component Agents inherits Rectangle {
                         }
                     }
                 }
-                if State.agents.length == 0: Muted {
+                if State.agent-program-missing: Label {
+                    text: @tr("The program inkeeper-mcp is missing in the folder of Inkeeper, so no agent can connect. Install Inkeeper again.");
+                    color: Theme.error;
+                    wrap: word-wrap;
+                }
+                if State.agents.length == 0 && !State.agent-program-missing: Muted {
                     text: @tr("None right now. Give your agent the instruction, and it connects by itself.");
                     wrap: word-wrap;
                 }

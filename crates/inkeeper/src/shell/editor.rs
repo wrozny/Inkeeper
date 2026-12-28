@@ -1,10 +1,10 @@
 //! The text file that is open in the middle of the window.
 
 use super::Shell;
-use crate::{EditorInfo, SaveProblem, ToastKind, tree::readable};
+use crate::{EditorInfo, SaveProblem, ToastKind, tree::readable, work::Job};
 use inkeeper_core::{
     edit::{self, Format, NotOpened, NotSaved, Rights, Text, Version},
-    files::{Problem, split},
+    files::{Entry, Problem, split},
 };
 
 /// What has to wait until the user has said what happens to an unsaved text.
@@ -23,6 +23,9 @@ pub struct Editor {
     open: Option<Open>,
     /// What was asked for and is on its way.
     opening: Option<Vec<u8>>,
+    /// What cannot be edited but downloaded, with the message that says so.
+    refused: Vec<(ToastKind, Vec<u8>, Entry)>,
+    asked: Option<(Vec<u8>, Entry)>,
     next: Option<Next>,
     last: i32,
 }
@@ -33,6 +36,8 @@ struct Open {
     version: Version,
     /// What is on its way to the server.
     saving: Option<String>,
+    /// What the user wanted to save meanwhile.
+    later: Option<String>,
 }
 
 impl Shell {
@@ -50,7 +55,23 @@ impl Shell {
         }
         if let Some(files) = &self.files {
             self.editor.opening = Some(path.clone());
+            self.editor.asked = Some((path.clone(), entry));
             self.link.open_text(files.clone(), path);
+        }
+    }
+
+    /// Downloads what a message has said cannot be edited.
+    pub(super) fn download_refused(&mut self, kind: ToastKind) {
+        let mut all = self.editor.refused.iter();
+        if let Some(place) = all.position(|refused| refused.0 == kind) {
+            let (_, path, entry) = self.editor.refused.remove(place);
+            self.work.add(Job::Download {
+                path,
+                entry,
+                to: None,
+                zip: false,
+            });
+            self.next_job();
         }
     }
 
@@ -75,6 +96,7 @@ impl Shell {
                     format: text.format,
                     version: text.version,
                     saving: None,
+                    later: None,
                 });
                 self.state(|state| {
                     state.set_editor_text(text.text.into());
@@ -95,6 +117,12 @@ impl Shell {
                     }
                 };
                 self.toasts.show(kind, detail);
+                if let Some((asked, entry)) = self.editor.asked.take()
+                    && asked == path
+                {
+                    self.editor.refused.retain(|refused| refused.0 != kind);
+                    self.editor.refused.push((kind, path, entry));
+                }
             }
         }
     }
@@ -104,7 +132,8 @@ impl Shell {
         let Some(open) = &mut self.editor.open else {
             return;
         };
-        if open.saving.is_some() {
+        if let Some(first) = &open.saving {
+            open.later = (*first != text).then_some(text);
             return;
         }
         let Some(connection) = &self.connection else {
@@ -136,6 +165,7 @@ impl Shell {
         let Some(text) = open.saving.take() else {
             return;
         };
+        let later = open.later.take();
         if let Ok(version) = &result {
             open.version = version.clone();
         }
@@ -143,6 +173,9 @@ impl Shell {
         match result {
             Ok(_) => {
                 self.state(|state| state.set_editor_text(text.into()));
+                if let Some(later) = later {
+                    return self.save_file(later, false, false, String::new());
+                }
                 self.refresh_files();
                 if let Some(next) = self.editor.next.take() {
                     self.go_on(next);
@@ -188,12 +221,31 @@ impl Shell {
         }
     }
 
+    /// A file or a folder was deleted. A text from it is closed, unless there is something to lose.
+    pub(super) fn text_is_gone(&mut self, path: &[u8]) {
+        let is_in = |open: &[u8]| {
+            let rest = open.strip_prefix(path);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        };
+        if !self.open_path().is_some_and(is_in) {
+            return;
+        }
+        let mut changed = false;
+        self.state(|state| changed = state.get_editor_changed());
+        if changed {
+            self.show_save_problem(SaveProblem::Changed, "");
+        } else {
+            self.forget_text();
+        }
+    }
+
     /// The answer to a save never comes when the connection is lost.
     pub(super) fn save_lost(&mut self) {
         self.editor.opening = None;
         if let Some(open) = &mut self.editor.open
             && open.saving.take().is_some()
         {
+            open.later = None;
             self.editor.next = None;
             self.state(|state| state.set_saving(false));
             self.show_save_problem(SaveProblem::Gone, "");

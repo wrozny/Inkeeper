@@ -15,6 +15,9 @@ pub struct Settings {
     pub downloads: PathBuf,
     /// What is dragged is copied and moved at once, without a question.
     pub drop_without_asking: bool,
+    /// The width of the files and the height of the terminal in the window, 0 until they are changed.
+    pub files_width: f32,
+    pub terminal_height: f32,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,

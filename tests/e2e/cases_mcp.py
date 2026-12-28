@@ -1,19 +1,22 @@
 """Scenarios of the MCP server, together with the window that gives the permissions."""
 
 import json
+import pathlib
+import shutil
 import subprocess
+import time
 
-from cases_window import open_settings, with_files
-from harness import MCP, case
+from cases_window import content, menu, open_settings, with_files
+from harness import GUI, MCP, case
 
 
 class Agent:
     """An agent that talks to the MCP server."""
 
-    def __init__(self, env):
+    def __init__(self, env, *command):
         variables = {**env.variables, "INKEEPER_HOME": str(env.home)}
         self.process = env.spawn(
-            [str(MCP)], env=variables, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8"
+            command or [str(MCP)], env=variables, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8"
         )
         self._last = 0
         client = {"name": "test-agent", "version": "1"}
@@ -66,11 +69,49 @@ def mcp_permissions(env):
             assert answer.startswith("!On 127.0.0.1 you may only read"), f"{tool['name']}: {answer}"
     assert sorted(p.name for p in env.files.iterdir()) == ["note.txt"]
 
+    # Also what is going on ends with the permission.
+    settings.choose("Agents on 127.0.0.1", "Everything")
+    window.wait(lambda: "do everything" in agent.call("list_servers"))
+    started = time.time()
+    agent.send({"id": "long", "method": "tools/call", "params": {
+        "name": "run_command", "arguments": {"server": "127.0.0.1", "command": "sleep 15"}}})
     settings.choose("Agents on 127.0.0.1", "Nothing")
+    answer = json.loads(agent.process.stdout.readline())["result"]
+    assert answer["isError"] and "taken the permission away" in answer["content"][0]["text"], answer
+    assert time.time() - started < 10
     window.wait(lambda: agent.call("read_file", server="127.0.0.1", path="note.txt").startswith("!You may"))
     agent.process.stdin.close()
     assert agent.process.wait(5) == 0
     settings.hides("test-agent", "ListItem")
+
+
+@case
+def mcp_instruction(env):
+    """The copied instruction has a command for Claude Code and an entry for other clients, and both
+    start the real program. Without that program the settings say so."""
+    (env.files / "note.txt").write_text("")
+    programs = env.path / "In keeper"
+    programs.mkdir()
+    window, _, _ = with_files(env, program=shutil.copy(GUI, programs))
+    settings = open_settings(window, "127.0.0.1")
+    settings.click("Agents (MCP)", "Tab")
+    missing = "The program inkeeper-mcp is missing in the folder of Inkeeper, so no agent can connect. Install Inkeeper again."
+    settings.shows(missing)
+    assert not settings.all("Copy instruction", "Button")
+    there = pathlib.Path(shutil.copy(MCP, programs))
+    settings.hides(missing)
+    settings.click("Copy instruction")
+    settings.shows("Copied", "Button")
+    window.key(window.ESCAPE)
+    menu(window, "note.txt", "Edit")
+    window.click(content("note.txt"), "TextInput")
+    window.shortcut("v")
+    text = window.value(content("note.txt"), "TextInput")
+    command = next(line for line in text.splitlines() if line.startswith("claude mcp add"))
+    assert command.split(" -- ")[1] == f'"{there}"', command
+    entry = json.loads(text[text.index("{"):text.rindex("}") + 1])["mcpServers"]["inkeeper"]
+    agent = Agent(env, entry["command"], *entry["args"])
+    assert "1 more that you may not use" in agent.call("list_servers")
 
 
 @case

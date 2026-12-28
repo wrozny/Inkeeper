@@ -1,12 +1,12 @@
 //! SFTP on a folder of this computer, which plays the whole file system of a server.
 //!
 //! Windows cannot hold everything Linux can, so some names stand for something else:
-//! `%BF` in a name is that byte, `locked…` may not be opened or deleted, `x.@link` is the link `x` to the path
+//! `%BF` in a name is that byte, `locked…` may not be opened or deleted, `fixed` not replaced, `x.@link` is the link `x` to the path
 //! in the file, and `x.@many` is a folder `x` with as many files as the number in the file.
 
 use russh_sftp::{
     protocol::{
-        Attrs, Data, File, FileAttributes, FileMode, Handle, Name, OpenFlags, SftpHandle,
+        Attrs, Data, File, FileAttributes, FileMode, Handle, Name, OpenFlags, Packet, SftpHandle,
         SftpString, Status, StatusCode, Version,
     },
     server::Handler,
@@ -186,7 +186,7 @@ fn real(path: &Path) -> FileAttributes {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-    attributes(
+    let mut found = attributes(
         if about.is_dir() {
             FileMode::DIR
         } else {
@@ -194,7 +194,12 @@ fn real(path: &Path) -> FileAttributes {
         },
         about.len(),
         modified.map_or(0, |time| time.as_secs() as u32),
-    )
+    );
+    // Of the rights only the one to write is played.
+    if about.permissions().readonly() {
+        found.permissions = found.permissions.map(|rights| rights & !0o200);
+    }
+    found
 }
 
 impl Handler for Files {
@@ -376,6 +381,57 @@ impl Handler for Files {
         let (from, to) = (self.place(from.as_bytes())?, self.place(to.as_bytes())?);
         if to.exists() {
             return Err(StatusCode::Failure);
+        }
+        fs::rename(from, to).map_err(|_| StatusCode::Failure)?;
+        Err(StatusCode::Ok)
+    }
+
+    async fn setstat(
+        &mut self,
+        _: u32,
+        path: SftpString,
+        attributes: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        let place = self.place(path.as_bytes())?;
+        if let Some(rights) = attributes.permissions {
+            let about = fs::metadata(&place).map_err(|_| StatusCode::NoSuchFile)?;
+            let mut permissions = about.permissions();
+            permissions.set_readonly(rights & 0o200 == 0);
+            fs::set_permissions(place, permissions).map_err(|_| StatusCode::Failure)?;
+        }
+        Err(StatusCode::Ok)
+    }
+
+    /// Only the renaming of OpenSSH that replaces a file.
+    async fn extended(
+        &mut self,
+        _: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, StatusCode> {
+        let mut rest = data.as_slice();
+        let mut word = || {
+            let (length, after) = rest.split_first_chunk::<4>()?;
+            let (word, after) = after.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+            rest = after;
+            Some(word)
+        };
+        let (Some(from), Some(to)) = (word(), word()) else {
+            return Err(StatusCode::OpUnsupported);
+        };
+        if request != "posix-rename@openssh.com" {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let (from, to) = (self.place(from)?, self.place(to)?);
+        if to.file_name().is_some_and(|name| name == "fixed") {
+            return Err(StatusCode::PermissionDenied);
+        }
+        // Windows does not replace a file that may only be read, Linux does.
+        if let Ok(about) = fs::metadata(&to) {
+            let mut permissions = about.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(&to, permissions);
         }
         fs::rename(from, to).map_err(|_| StatusCode::Failure)?;
         Err(StatusCode::Ok)

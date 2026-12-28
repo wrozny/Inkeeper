@@ -14,7 +14,7 @@ use inkeeper_core::{
     terminal::{self, Input, Size},
     tools,
     transfer::{Failure as Failed, Progress, download},
-    upload::{self, upload},
+    upload::{self, Taken, upload},
 };
 use std::{
     io::{BufRead, BufReader},
@@ -345,6 +345,8 @@ for name, kind in [("g.txt.gz", gzip), ("h.txt.xz", lzma), ("i.txt.bz2", bz2)]:
 good = open("b.tar.gz", "rb").read()
 open("cut.tar.gz", "wb").write(good[:len(good) // 2])
 open("cut.zip", "wb").write(b"no archive")
+with tarfile.open("up.tar", "w") as t: t.add("in/top.txt", "../pwned")
+with zipfile.ZipFile("up.zip", "w") as z: z.write("in/top.txt", "../pwned")
 for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch pwned`.tar.gz", "a:b & c.tar.gz".replace(":", ""), "sp  ace.tar.gz"]:
     open(name, "wb").write(good)
 "#,
@@ -405,6 +407,10 @@ for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch
         assert!(matches!(failure, extract::Failure::Other(_)), "{failure:?}");
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), before);
+    // Names that lead out of the folder: some programs refuse them, others leave out the dots.
+    for name in ["up.tar", "up.zip"] {
+        let _ = unpack(name).await;
+    }
     assert!(!home.join("pwned").exists());
 }
 
@@ -490,6 +496,37 @@ async fn extract_into(world: &World, connection: &Connection) {
     );
     into("r.rar", "target").await.unwrap();
     assert_eq!(read("from rar"), "hi\n");
+
+    // A full disk is told apart, and neither that nor a cancelled one leaves anything.
+    let before = std::fs::read_dir(&there).unwrap().count();
+    let full = "for last; do :; done; echo half > \"$last/half\"; echo 'No space left on device' >&2; exit 2";
+    pretend(world, "unrar", full);
+    let failure = into("r.rar", "target").await;
+    assert_eq!(failure, Err(extract::Failure::DiskFull));
+    let slow = "for last; do :; done; echo half > \"$last/half\"; exec sleep 60";
+    pretend(world, "unrar", slow);
+    let halves = || {
+        let folders = std::fs::read_dir(&there).unwrap().flatten();
+        folders
+            .filter(|one| one.path().join("half").exists())
+            .count()
+    };
+    assert_eq!(halves(), 0);
+    tokio::select! {
+        _ = into("r.rar", "target") => panic!("it did not wait"),
+        _ = async {
+            while halves() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        } => {}
+    }
+    for _ in 0..500 {
+        if std::fs::read_dir(&there).unwrap().count() == before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(std::fs::read_dir(&there).unwrap().count(), before);
     std::fs::remove_file(fake).unwrap();
 }
 
@@ -597,13 +634,13 @@ async fn travel_as_zip(world: &World, connection: &Connection) {
     let send = async || {
         let progress = Progress::default();
         let to = b"/home/ubuntu/zipped/target";
-        upload_packed(connection, &files, &from, to, 9, &progress).await
+        upload_packed(connection, &files, &from, to, 9, Taken::KeepBoth, &progress).await
     };
     for name in ["projekt ż", "projekt ż (2)"] {
         let sent = send().await.unwrap();
         let path = String::from_utf8(sent.path).unwrap();
         assert_eq!(path, format!("/home/ubuntu/zipped/target/{name}"));
-        assert_eq!(sent.skipped, 0);
+        assert!(sent.skipped.is_empty());
         let arrived = there.join("target").join(name);
         assert!(std::fs::read(arrived.join("deep/data")).unwrap() == content);
         assert!(arrived.join("deep/empty").is_dir());
@@ -725,9 +762,13 @@ async fn upload_files(world: &World, connection: &Connection) {
     let send = async |name: &str, to: &str| {
         let progress = Progress::default();
         let to = format!("/home/ubuntu/{to}");
-        let result = upload(&files, &here.join(name), to.as_bytes(), 7, &progress).await;
+        let both = Taken::KeepBoth;
+        let result = upload(&files, &here.join(name), to.as_bytes(), 7, both, &progress).await;
         let done = progress.done.into_inner();
-        result.map(|sent| (String::from_utf8(sent.path).unwrap(), sent.skipped, done))
+        result.map(|sent| {
+            let path = String::from_utf8(sent.path).unwrap();
+            (path, sent.skipped.len(), done)
+        })
     };
     let size = content.len() as u64;
     for name in ["big.tar.gz", "big (2).tar.gz"] {
@@ -757,6 +798,87 @@ async fn upload_files(world: &World, connection: &Connection) {
     let draft = upload::draft(&here.join("site"), b"/home/ubuntu/inbox", 7);
     upload::discard(&files, &draft).await.unwrap();
     assert_eq!(std::fs::read_dir(&there).unwrap().count(), before);
+}
+
+/// What the user wants to replace is replaced, and nothing else.
+async fn replace_files(world: &World, connection: &Connection) {
+    let there = world.folder.join("server/home/ubuntu/replaced");
+    let here = world.folder.join("newer");
+    let write = |folder: &Path, files: &[(&str, &str)]| {
+        for (name, text) in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    };
+    let new = [
+        ("one.txt", "new"),
+        ("site/index.html", "new"),
+        ("site/deep/a.txt", "new"),
+        ("site/deep/fixed", "new"),
+        ("site/fresh/b.txt", "new"),
+        ("site/crossed", "new"),
+    ];
+    write(&here, &new);
+    let files = Files::open(connection).await.unwrap();
+    let to = b"/home/ubuntu/replaced";
+    for packed in [false, true] {
+        let old = [
+            ("one.txt", "old"),
+            ("site/index.html", "old"),
+            ("site/mine.txt", "old"),
+            ("site/deep/a.txt", "old"),
+            ("site/deep/fixed", "old"),
+            ("site/crossed/c.txt", "old"),
+        ];
+        write(&there, &old);
+        let set_read_only = |on| {
+            let path = there.join("one.txt");
+            let mut rights = std::fs::metadata(&path).unwrap().permissions();
+            let was = rights.readonly();
+            rights.set_readonly(on);
+            std::fs::set_permissions(path, rights).unwrap();
+            was
+        };
+        set_read_only(true);
+        let names = ["one.txt", "site", "none"].map(|name| name.as_bytes().to_vec());
+        let known = upload::taken(&files, to, names.to_vec()).await;
+        assert_eq!(known, names[..2]);
+        let send = async |name: &str| {
+            let (from, progress) = (here.join(name), Progress::default());
+            if packed {
+                let over = Taken::Replace;
+                upload_packed(connection, &files, &from, to, 5, over, &progress).await
+            } else {
+                upload(&files, &from, to, 5, Taken::Replace, &progress).await
+            }
+        };
+        let read = |name: &str| std::fs::read_to_string(there.join(name)).unwrap();
+        let sent = send("one.txt").await.unwrap();
+        assert_eq!(
+            (sent.path, sent.skipped),
+            (files::join(to, b"one.txt"), vec![])
+        );
+        assert_eq!(read("one.txt"), "new");
+        assert!(set_read_only(false), "it has other rights now");
+
+        let sent = send("site").await.unwrap();
+        assert_eq!(sent.path, files::join(to, b"site"));
+        assert_eq!(sent.skipped, ["site/deep/fixed"]);
+        for (name, text) in [
+            ("site/index.html", "new"),
+            ("site/mine.txt", "old"),
+            ("site/deep/a.txt", "new"),
+            ("site/deep/fixed", "old"),
+            ("site/fresh/b.txt", "new"),
+            ("site/crossed/c.txt", "old"),
+            ("site/crossed (2)", "new"),
+        ] {
+            assert_eq!(read(name), text, "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&there).unwrap().count(), 2);
+        std::fs::remove_dir_all(&there).unwrap();
+    }
 }
 
 /// Saving keeps line ends, notices changes of others and needs the right to write.
@@ -860,6 +982,7 @@ async fn connecting() {
     arrange_files(&world, &connection).await;
     install_tools(&world, &connection).await;
     upload_files(&world, &connection).await;
+    replace_files(&world, &connection).await;
     edit_files(&world, &connection).await;
     use_terminal(&connection).await;
 

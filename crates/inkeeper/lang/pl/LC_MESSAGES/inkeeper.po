@@ -378,8 +378,8 @@ msgstr "Edytuj"
 msgid "Ended with the connection"
 msgstr "Zakończony razem z połączeniem"
 
-msgid "Everything in it is deleted from the server. There is no recycle bin to get it back from."
-msgstr "Cała jego zawartość zostanie usunięta z serwera. Nie ma tam kosza, z którego można ją przywrócić."
+msgid "Everything in it is deleted from {}. There is no recycle bin to get it back from."
+msgstr "Cała jego zawartość zostanie usunięta z serwera {}. Nie ma tam kosza, z którego można ją przywrócić."
 
 msgid "Find (Ctrl+F)"
 msgstr "Znajdź (Ctrl+F)"
@@ -390,8 +390,8 @@ msgstr "Znajdź w pliku"
 msgid "Hide terminal"
 msgstr "Ukryj terminal"
 
-msgid "It is deleted from the server. There is no recycle bin to get it back from."
-msgstr "Zostanie usunięty z serwera. Nie ma tam kosza, z którego można go przywrócić."
+msgid "It is deleted from {}. There is no recycle bin to get it back from."
+msgstr "Zostanie usunięty z serwera {}. Nie ma tam kosza, z którego można go przywrócić."
 
 msgid "New terminal"
 msgstr "Nowy terminal"
@@ -410,6 +410,54 @@ msgstr "Brak uprawnień do zapisu w {}"
 
 msgid "No terminal is open."
 msgstr "Żaden terminal nie jest otwarty."
+
+msgid "No permission to delete {0}. Left in total: {1}. Everything else is deleted."
+msgstr "Brak uprawnień do usunięcia {0}. Łącznie zostało: {1}. Cała reszta jest usunięta."
+
+msgid "Left in total: {0}. Everything else is deleted. The first one: {1}"
+msgstr "Łącznie zostało: {0}. Cała reszta jest usunięta. Pierwsze z nich: {1}"
+
+msgid "Message"
+msgstr "Komunikat"
+
+msgid "Already there"
+msgstr "Już tam są"
+
+msgid "In a folder only files with the same name are replaced. Everything else in it stays."
+msgstr "W folderze zastępowane są tylko pliki o tej samej nazwie. Cała reszta zostaje."
+
+msgid "Skip"
+msgstr "Pomiń"
+
+msgid "Replace"
+msgstr "Zastąp"
+
+msgid "Keep both"
+msgstr "Zachowaj oba"
+
+msgid "Left out: {0}. They cannot be read here or replaced on the server, or are links to folders.\n{1}"
+msgstr "Pominięto: {0}. Nie da się ich tu odczytać lub zastąpić na serwerze albo są dowiązaniami do folderów.\n{1}"
+
+msgid "Run {} lines?"
+msgstr "Uruchomić wiersze ({})?"
+
+msgid "The terminal does not wait for Enter here. Every line runs as soon as it is pasted."
+msgstr "Terminal nie czeka tu na Enter. Każdy wiersz uruchomi się od razu po wklejeniu."
+
+msgid "Paste and run"
+msgstr "Wklej i uruchom"
+
+msgid "Close this terminal?"
+msgstr "Zamknąć ten terminal?"
+
+msgid "“{}” is still running in it and will be ended."
+msgstr "Nadal działa w nim „{}” i zostanie zakończony."
+
+msgid "A program is still running in it and will be ended."
+msgstr "Nadal działa w nim program i zostanie zakończony."
+
+msgid "Close terminal"
+msgstr "Zamknij terminal"
 
 msgid "Not deleted"
 msgstr "Nie usunięto"
@@ -453,8 +501,8 @@ msgstr "Nie wypakowano"
 msgid "Not uploaded"
 msgstr "Nie wysłano"
 
-msgid "Only the link is deleted, not what it leads to."
-msgstr "Zostanie usunięte tylko dowiązanie, a nie to, na co wskazuje."
+msgid "Only the link is deleted from {}, not what it leads to."
+msgstr "Z serwera {} zostanie usunięte tylko dowiązanie, a nie to, na co wskazuje."
 
 msgid "Open again"
 msgstr "Otwórz ponownie"
@@ -558,8 +606,14 @@ msgstr "Skopiowano"
 msgid "Copy instruction"
 msgstr "Kopiuj instrukcję"
 
-msgid "Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run the command below. Any other MCP client starts the same program over stdio, without arguments."
-msgstr "Podłącz się do serwera MCP aplikacji Inkeeper, żeby pracować na moich serwerach. W Claude Code uruchom polecenie poniżej. Każdy inny klient MCP uruchamia ten sam program przez stdio, bez argumentów."
+msgid "Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run this command:"
+msgstr "Podłącz się do serwera MCP aplikacji Inkeeper, żeby pracować na moich serwerach. W Claude Code uruchom to polecenie:"
+
+msgid "Any other MCP client takes this entry in its settings:"
+msgstr "Każdy inny klient MCP przyjmuje taki wpis w swoich ustawieniach:"
+
+msgid "The program inkeeper-mcp is missing in the folder of Inkeeper, so no agent can connect. Install Inkeeper again."
+msgstr "W folderze Inkeepera brakuje programu inkeeper-mcp, więc żaden agent się nie podłączy. Zainstaluj Inkeepera ponownie."
 
 msgid "Then start a new conversation and call list_servers."
 msgstr "Potem zacznij nową rozmowę i wywołaj list_servers."
@@ -750,8 +804,8 @@ msgstr "Serwer nie ma programu, który spakuje {}."
 msgid "There is no connection to the server."
 msgstr "Nie ma połączenia z serwerem."
 
-msgid "They are deleted from the server, folders with everything in them. There is no recycle bin to get them back from."
-msgstr "Zostaną usunięte z serwera, foldery z całą zawartością. Nie ma kosza, z którego można je odzyskać."
+msgid "They are deleted from {}, folders with everything in them. There is no recycle bin to get them back from."
+msgstr "Zostaną usunięte z serwera {}, foldery z całą zawartością. Nie ma kosza, z którego można je odzyskać."
 
 msgid "To this computer"
 msgstr "Na ten komputer"
@@ -1001,3 +1055,72 @@ msgstr "{} i wszystko, czego wymaga, już tu jest."
 
 msgid "The server could not download everything, or it arrived damaged. Try it again later.\n{}"
 msgstr "Serwer nie pobrał wszystkiego albo pobrany plik jest uszkodzony. Spróbuj ponownie później.\n{}"
+
+msgid "Stopping the server…"
+msgstr "Zatrzymywanie serwera…"
+
+msgid "Copying the world and your files…"
+msgstr "Kopiowanie świata i twoich plików…"
+
+msgid "Updating {}"
+msgstr "Aktualizowanie: {}"
+
+msgid "Not updated, all is as before"
+msgstr "Nie zaktualizowano, wszystko jest jak przedtem"
+
+msgid "Updated"
+msgstr "Zaktualizowano"
+
+msgid "Your changes were kept"
+msgstr "Twoje zmiany zostały"
+
+msgid "The connection was lost while updating {}. Nothing is lost, but look under Addons whether the server runs."
+msgstr "Połączenie zostało zerwane podczas aktualizowania: {}. Nic nie przepadło, ale sprawdź w Dodatkach, czy serwer działa."
+
+msgid "The version before is kept in {}"
+msgstr "Poprzednia wersja została w {}"
+
+msgid "The new version has changed these files as well. What it has brought is in the folder new-from-pack.\n{}"
+msgstr "Nowa wersja też zmieniła te pliki. To, co przyniosła, jest w folderze new-from-pack.\n{}"
+
+msgid "Update…"
+msgstr "Aktualizuj…"
+
+msgid "Mods…"
+msgstr "Mody…"
+
+msgid "Removed"
+msgstr "Usunięty"
+
+msgid "Put back"
+msgstr "Przywróć"
+
+msgid "Search installed mods"
+msgstr "Szukaj w zainstalowanych modach"
+
+msgid "There are no mods yet"
+msgstr "Nie ma jeszcze żadnych modów"
+
+msgid "Changes work after the next start. If the server does not start any more, another mod needs what was removed."
+msgstr "Zmiany działają od następnego startu. Jeśli serwer przestanie się uruchamiać, inny mod potrzebuje tego, co usunięto."
+
+msgid "Installed"
+msgstr "Zainstalowana"
+
+msgid "New"
+msgstr "Nowa"
+
+msgid "The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away."
+msgstr "Świat, dodane przez ciebie mody i zmienione przez ciebie pliki zostają bez zmian. Usunięte przez ciebie mody nie wracają."
+
+msgid "The version before is kept as a complete copy in the folder minecraft/backups. It takes as much room as now, until you delete it."
+msgstr "Poprzednia wersja zostaje jako pełna kopia w folderze minecraft/backups. Zajmuje tyle miejsca co teraz, dopóki jej nie usuniesz."
+
+msgid "The server stops for a moment while your files are copied, and all players are disconnected. Then it starts again by itself."
+msgstr "Na czas kopiowania twoich plików serwer się zatrzyma i rozłączy wszystkich graczy. Potem sam ruszy ponownie."
+
+msgid "Update"
+msgstr "Aktualizuj"
+
+msgid "Update {}"
+msgstr "Aktualizacja: {}"

@@ -1,18 +1,25 @@
 //! Addons: what they have set up on the server, and the key for CurseForge.
 
 use super::Shell;
-use crate::{ProjectRow, SetupDraft, SetupRow, SetupState, ToastKind, WebProblem, work::Job};
+use crate::{
+    ModRow, ProjectRow, SetupDraft, SetupRow, SetupState, ToastKind, WebProblem, work::Job,
+};
 use inkeeper_core::{
     secrets,
     setups::{
         curseforge::{self, Class, Project},
-        minecraft::{self, From, Host, Minecraft, Order, State as Running},
+        minecraft::{self, From, Host, Minecraft, Mod, Order, State as Running},
+        update,
         versions::{self, Kind},
     },
     web,
 };
 use slint::{ModelRc, SharedString, VecModel};
-use std::rc::Rc;
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// The kinds of the dialog that are only a version of the game, by their place there. Before them come
 /// TerraFirmaGreg and the modpacks of CurseForge.
@@ -28,12 +35,28 @@ const KINDS: [Option<Kind>; 7] = [
 /// In gigabytes.
 const MEMORY: [u32; 9] = [1, 2, 3, 4, 6, 8, 12, 16, 24];
 
+/// How long an answer about newer versions is good for.
+const FRESH: Duration = Duration::from_secs(60 * 60);
+
+/// What is known about a newer version of a modpack.
+struct Newer {
+    /// The version that was there when it was asked.
+    than: String,
+    asked: Instant,
+    version: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Setups {
     host: Host,
     looking: bool,
     /// The folder that is being started or stopped.
     switching: Option<String>,
+    /// By folder.
+    newer: HashMap<String, Newer>,
+    /// Those of the setup that is on the screen, and what the user looks for among them.
+    mods: Vec<Mod>,
+    wanted: String,
     /// Tell the answer to the last question from those to earlier ones.
     games: u32,
     search: u32,
@@ -41,6 +64,13 @@ pub struct Setups {
 
 fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+fn reason(failure: minecraft::Failure) -> String {
+    match failure {
+        minecraft::Failure::Other(reason) | minecraft::Failure::Gone(reason) => reason,
+        failure => format!("{failure:?}"),
+    }
 }
 
 fn problem(failure: &web::Failure) -> WebProblem {
@@ -81,15 +111,51 @@ impl Shell {
                         shell.setups.host = host;
                         String::new()
                     }
-                    Err(minecraft::Failure::Other(reason) | minecraft::Failure::Gone(reason)) => {
-                        reason
-                    }
-                    Err(failure) => format!("{failure:?}"),
+                    Err(failure) => reason(failure),
                 };
                 shell.state(|state| state.set_setups_problem(problem.into()));
+                shell.look_for_newer();
                 shell.show_setups();
             },
         );
+    }
+
+    /// Whether the makers of the modpacks have newer versions. When nobody answers, it is asked again
+    /// later: it is an offer, not something the user waits for.
+    fn look_for_newer(&mut self) {
+        let mut key = None;
+        for one in &self.setups.host.servers {
+            let (folder, about) = (one.folder.clone(), one.about.clone());
+            let known = self.setups.newer.get(&folder);
+            let is_known =
+                |known: &Newer| known.than == about.pack && known.asked.elapsed() < FRESH;
+            if about.pack.is_empty() || known.is_some_and(is_known) {
+                continue;
+            }
+            self.setups.newer.insert(
+                folder.clone(),
+                Newer {
+                    than: about.pack.clone(),
+                    asked: Instant::now(),
+                    version: None,
+                },
+            );
+            let key = key.get_or_insert_with(|| secrets::load(secrets::CURSEFORGE));
+            let key = key.clone();
+            let than = about.pack.clone();
+            self.link.ask_anyway(
+                async move { update::newer(&about, key.as_deref()).await },
+                move |shell, version| {
+                    let known = shell.setups.newer.get_mut(&folder);
+                    if let (Some(known), Ok(version)) = (known, version)
+                        && known.than == than
+                    {
+                        known.version = version;
+                        shell.show_setups();
+                    }
+                },
+            );
+        }
     }
 
     pub(super) fn forget_setups(&mut self) {
@@ -124,7 +190,15 @@ impl Shell {
                     25565 => host.into(),
                     port => format!("{host}:{port}").into(),
                 },
-                state: if setups.switching.as_ref() == Some(&one.folder) {
+                newer: (setups.newer.get(&one.folder))
+                    .filter(|newer| newer.than == about.pack)
+                    .and_then(|newer| newer.version.as_deref())
+                    .unwrap_or_default()
+                    .into(),
+                pack: (&about.pack).into(),
+                state: if setups.switching.as_ref() == Some(&one.folder)
+                    || self.work.updates(&one.folder)
+                {
                     SetupState::Busy
                 } else {
                     match one.state {
@@ -191,31 +265,132 @@ impl Shell {
     }
 
     pub fn switch_setup(&mut self, folder: &str, on: bool) {
-        let (Some(one), Some(connection), None) = (
-            self.setup(folder),
-            self.connection.clone(),
-            &self.setups.switching,
-        ) else {
+        if self.setup(folder).is_some() && self.setups.switching.is_none() {
+            let steps = if on { &[true][..] } else { &[false] };
+            self.switch_steps(folder.to_owned(), steps);
+        }
+    }
+
+    /// Starts it once it is off for sure: somebody may have been about to stop it.
+    pub(super) fn restart_setup(&mut self, folder: String) {
+        self.switch_steps(folder, &[false, true]);
+    }
+
+    fn switch_steps(&mut self, folder: String, steps: &'static [bool]) {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
-        let folder = one.folder.clone();
         self.setups.switching = Some(folder.clone());
         self.show_setups();
+        let switch = async move {
+            for on in steps {
+                minecraft::switch(&connection, &folder, *on).await?;
+            }
+            Ok(())
+        };
+        self.link.ask(switch, |shell, result| {
+            shell.setups.switching = None;
+            if let Err(failure) = result {
+                shell.toasts.show(ToastKind::SwitchFailed, reason(failure));
+            }
+            shell.look_at_setups();
+            shell.show_setups();
+        });
+    }
+
+    pub fn update_setup(&mut self, folder: &str) {
+        if let Some(to) = self.setup(folder).cloned()
+            && !self.work.updates(folder)
+        {
+            self.start(Job::Update {
+                to: to.into(),
+                key: secrets::load(secrets::CURSEFORGE),
+            });
+            self.show_setups();
+        }
+    }
+
+    // Its mods
+
+    /// Shows what is in the folder of the mods. An empty folder forgets them.
+    pub fn look_at_mods(&mut self, folder: &str) {
+        self.setups.mods.clear();
+        self.setups.wanted.clear();
+        self.state(|state| {
+            state.set_mods_busy(!folder.is_empty());
+            state.set_mods_problem("".into());
+        });
+        self.show_mods();
+        self.read_mods(folder.to_owned());
+    }
+
+    fn read_mods(&mut self, folder: String) {
+        let Some(connection) = self.connection.clone().filter(|_| !folder.is_empty()) else {
+            return;
+        };
         self.link.ask(
-            async move { minecraft::switch(&connection, &folder, on).await },
-            |shell, result| {
-                shell.setups.switching = None;
-                if let Err(failure) = result {
-                    let reason = match failure {
-                        minecraft::Failure::Other(reason) | minecraft::Failure::Gone(reason) => {
-                            reason
-                        }
-                        failure => format!("{failure:?}"),
-                    };
-                    shell.toasts.show(ToastKind::SwitchFailed, reason);
+            async move { minecraft::mods(&connection, &folder).await },
+            |shell, mods| {
+                let problem = match mods {
+                    Ok(mods) => {
+                        shell.setups.mods = mods;
+                        String::new()
+                    }
+                    Err(failure) => reason(failure),
+                };
+                shell.state(|state| {
+                    state.set_mods_busy(false);
+                    state.set_mods_problem(problem.into());
+                });
+                shell.show_mods();
+            },
+        );
+    }
+
+    pub fn find_mods(&mut self, text: &str) {
+        self.setups.wanted = text.trim().to_lowercase();
+        self.show_mods();
+    }
+
+    fn show_mods(&self) {
+        let fits = |one: &&Mod| one.file.to_lowercase().contains(&self.setups.wanted);
+        let row = |one: &Mod| ModRow {
+            file: (&one.file).into(),
+            removed: one.removed,
+        };
+        let rows: Vec<_> = self.setups.mods.iter().filter(fits).map(row).collect();
+        self.state(|state| {
+            use slint::Model;
+            // In place, so that the list stays where it is and the button keeps the focus.
+            let old = state.get_mods();
+            if old.row_count() == rows.len() && !rows.is_empty() {
+                for (place, row) in rows.into_iter().enumerate() {
+                    if old.row_data(place).as_ref() != Some(&row) {
+                        old.set_row_data(place, row);
+                    }
                 }
-                shell.look_at_setups();
-                shell.show_setups();
+            } else {
+                state.set_mods(list(rows));
+            }
+        });
+    }
+
+    /// Takes a mod out, or puts it back.
+    pub fn switch_mod(&mut self, folder: &str, file: &str, on: bool) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let (folder, file) = (folder.to_owned(), file.to_owned());
+        self.link.ask(
+            async move {
+                let result = minecraft::switch_mod(&connection, &folder, &file, on).await;
+                (folder, result)
+            },
+            |shell, (folder, result)| {
+                if let Err(failure) = result {
+                    shell.toasts.show(ToastKind::SwitchFailed, reason(failure));
+                }
+                shell.read_mods(folder);
             },
         );
     }

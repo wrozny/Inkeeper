@@ -6,13 +6,14 @@ import { CheckBox, Field, Heading, Icon, Label, Labeled, Muted, Pressable, Prose
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { SetupStep } from "files.slint";
-import { State, Actions, ProjectRow, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
+import { State, Actions, ModRow, ProjectRow, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
 
-enum Page { overview, new, mods }
+enum Page { overview, new, mods, add, update }
 
 component Setup inherits Rectangle {
     in property <SetupRow> setup;
     callback mods();
+    callback update();
     property <bool> off: root.setup.state == SetupState.off;
     property <string> state: root.setup.state == SetupState.on ? @tr("Running")
         : root.setup.state == SetupState.starting ? @tr("Starting…")
@@ -60,10 +61,18 @@ component Setup inherits Rectangle {
                 accessible-label: @tr("Address for players");
             }
         }
-        if root.setup.takes-mods: VerticalLayout {
+        if root.setup.newer != "" && root.setup.state != SetupState.busy: VerticalLayout {
             alignment: center;
             TextButton {
-                label: @tr("Add mods…");
+                label: @tr("Update…");
+                accessible-description: root.setup.name;
+                clicked => { root.update(); }
+            }
+        }
+        if root.setup.takes-mods && root.setup.state != SetupState.busy: VerticalLayout {
+            alignment: center;
+            TextButton {
+                label: @tr("Mods…");
                 accessible-description: root.setup.name;
                 clicked => { root.mods(); }
             }
@@ -177,6 +186,158 @@ component Finder inherits VerticalLayout {
                         accessible-role: none;
                     }
                 }
+            }
+        }
+    }
+}
+
+component ModLine inherits Rectangle {
+    in property <ModRow> mod;
+    callback switched();
+    height: 40px;
+    accessible-role: list-item;
+    accessible-label: root.mod.file;
+    accessible-description: root.mod.removed ? @tr("Removed") : "";
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 18px;
+        spacing: 8px;
+        Label {
+            horizontal-stretch: 1;
+            text: root.mod.file;
+            color: root.mod.removed ? Theme.muted : Theme.text;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.mod.removed: Muted {
+            text: @tr("Removed");
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            TextButton {
+                height: 28px;
+                label: root.mod.removed ? @tr("Put back") : @tr("Remove");
+                accessible-description: root.mod.file;
+                clicked => { root.switched(); }
+            }
+        }
+    }
+}
+
+// What is installed. Nothing is deleted here, so nothing has to be confirmed.
+component Mods inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    callback add();
+    vertical-stretch: 1;
+    spacing: 14px;
+    init => { Actions.look-at-mods(root.setup.folder); }
+    text := Field {
+        label: @tr("Search installed mods");
+        placeholder: @tr("Search installed mods");
+        property <string> typed: self.text;
+        changed typed => { Actions.find-mods(self.text); }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 100px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.field;
+        clip: true;
+        if State.mods.length == 0: Muted {
+            width: parent.width - 32px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            color: State.mods-problem != "" ? Theme.error : Theme.muted;
+            text: State.mods-busy ? @tr("Loading…")
+                : State.mods-problem != "" ? State.mods-problem
+                : text.text != "" ? @tr("Nothing found")
+                : @tr("There are no mods yet");
+        }
+        ListView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for mod in State.mods: ModLine {
+                mod: mod;
+                switched => { Actions.switch-mod(root.setup.folder, mod.file, mod.removed); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Muted {
+            horizontal-stretch: 1;
+            text: @tr("Changes work after the next start. If the server does not start any more, another mod needs what was removed.");
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            alignment: center;
+            TextButton {
+                label: @tr("Back");
+                clicked => { root.back(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            TextButton {
+                label: @tr("Add mods…");
+                main: true;
+                clicked => { root.add(); }
+            }
+        }
+    }
+}
+
+// What an update does, before it begins.
+component Update inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    callback begun();
+    vertical-stretch: 1;
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 24px;
+        alignment: start;
+        Labeled {
+            label: @tr("Installed");
+            Label { text: root.setup.pack; }
+        }
+        Labeled {
+            label: @tr("New");
+            Heading { text: root.setup.newer; }
+        }
+    }
+    Label {
+        text: @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.");
+        wrap: word-wrap;
+    }
+    Label {
+        text: @tr("The version before is kept as a complete copy in the folder minecraft/backups. It takes as much room as now, until you delete it.");
+        wrap: word-wrap;
+    }
+    if root.setup.state != SetupState.off: Label {
+        text: @tr("The server stops for a moment while your files are copied, and all players are disconnected. Then it starts again by itself.");
+        wrap: word-wrap;
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+        TextButton {
+            label: @tr("Update");
+            main: true;
+            clicked => {
+                Actions.update-setup(root.setup.folder);
+                root.begun();
             }
         }
     }
@@ -313,11 +474,13 @@ component New inherits VerticalLayout {
 export component SetupsDialog inherits Dialog {
     callback open-key();
     property <Page> page;
-    // The setup that gets mods.
+    // The setup whose mods or whose update is on the screen.
     property <SetupRow> chosen;
-    property <bool> working: State.work.kind == WorkKind.set-up && State.work.name != "";
+    property <bool> updates: State.work.kind == WorkKind.update;
+    property <bool> working: (State.work.kind == WorkKind.set-up || root.updates) && State.work.name != "";
     title: root.page == Page.new ? @tr("New Minecraft server")
-        : root.page == Page.mods ? @tr("Mods for {}", root.chosen.name)
+        : root.page == Page.mods || root.page == Page.add ? @tr("Mods for {}", root.chosen.name)
+        : root.page == Page.update ? @tr("Update {}", root.chosen.name)
         : @tr("Addons on {}", State.server.name);
     card-width: 640px;
     card-height: 500px;
@@ -340,7 +503,7 @@ export component SetupsDialog inherits Dialog {
         }
         if root.working: HorizontalLayout {
             spacing: 8px;
-            Label { text: @tr("Setting up {}", State.work.name); }
+            Label { text: root.updates ? @tr("Updating {}", State.work.name) : @tr("Setting up {}", State.work.name); }
             Muted {
                 horizontal-stretch: 1;
                 text: State.work.percent > 0 ? @tr("{0} {1}%", SetupStep.text, State.work.percent) : SetupStep.text;
@@ -373,6 +536,10 @@ export component SetupsDialog inherits Dialog {
                     root.chosen = setup;
                     root.page = Page.mods;
                 }
+                update => {
+                    root.chosen = setup;
+                    root.page = Page.update;
+                }
             }
         }
         HorizontalLayout {
@@ -399,7 +566,17 @@ export component SetupsDialog inherits Dialog {
         created => { root.page = Page.overview; }
         open-key => { root.open-key(); }
     }
-    if root.page == Page.mods: VerticalLayout {
+    if root.page == Page.mods: Mods {
+        setup: root.chosen;
+        back => { root.page = Page.overview; }
+        add => { root.page = Page.add; }
+    }
+    if root.page == Page.update: Update {
+        setup: root.chosen;
+        back => { root.page = Page.overview; }
+        begun => { root.page = Page.overview; }
+    }
+    if root.page == Page.add: VerticalLayout {
         vertical-stretch: 1;
         spacing: 14px;
         finder := Finder {
@@ -418,7 +595,7 @@ export component SetupsDialog inherits Dialog {
             }
             TextButton {
                 label: @tr("Back");
-                clicked => { root.page = Page.overview; }
+                clicked => { root.page = Page.mods; }
             }
             TextButton {
                 label: @tr("Add mod");

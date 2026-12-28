@@ -16,11 +16,15 @@ Settings and servers are in `%USERPROFILE%\.inkeeper`.
 
 ## Install
 
-`scripts\build.ps1` creates `dist\inkeeper-<version>-setup.exe`. It installs for the current user, without the rights of an administrator, and also updates. You need [Rust](https://rustup.rs) with the MSVC build tools and [NSIS](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`).
+You need [Rust](https://rustup.rs) with the MSVC build tools, on Windows 10 or later. This command builds Inkeeper, copies it to `%LOCALAPPDATA%\Programs\Inkeeper` and adds it to the start menu, without the rights of an administrator:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
+
+Run it again to update, also while Inkeeper is open. Your servers and settings stay.
+
+To give Inkeeper to somebody else, `scripts\build.ps1` creates `dist\inkeeper-<version>-setup.exe`. This also needs [NSIS](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`).
 
 ## Connect an agent
 

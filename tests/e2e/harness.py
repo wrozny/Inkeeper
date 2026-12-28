@@ -90,7 +90,14 @@ class Env:
             for pipe in (child.stdin, child.stdout):
                 if pipe:
                     pipe.close()
-        self._dir.cleanup()
+        # What the server has started may still be on its way out, and Windows keeps its folder until then.
+        for attempt in range(20):
+            try:
+                return self._dir.cleanup()
+            except OSError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.2)
 
 
 def free_port():
@@ -117,8 +124,9 @@ class Window:
 
     RETURN, ESCAPE, CONTROL, SHIFT = "\n", "\x1b", "\x11", "\x10"
     TAB, UP, DOWN, LEFT, RIGHT, MENU = "\t", "\uf700", "\uf701", "\uf702", "\uf703", "\uf735"
+    BACKSPACE = "\b"
 
-    def __init__(self, env, **variables):
+    def __init__(self, env, program=GUI, **variables):
         self._port = free_port()
         self._connections = threading.local()
         extra = {
@@ -129,7 +137,7 @@ class Window:
             "SLINT_BACKEND": "headless-software",
             **variables,
         }
-        self.process = env.spawn([str(GUI)], env={**env.variables, **extra}, stderr=subprocess.DEVNULL)
+        self.process = env.spawn([str(program)], env={**env.variables, **extra}, stderr=subprocess.DEVNULL)
         self.handle = self.wait(lambda: self.tool("list_windows")["windowHandles"][0], 20)
         self.root = self.tool("get_window_properties", windowHandle=self.handle)["rootElementHandle"]
         # Until the first picture is drawn, a click would miss everything.

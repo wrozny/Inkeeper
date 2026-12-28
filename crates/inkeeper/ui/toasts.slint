@@ -17,7 +17,7 @@ component Toast inherits Rectangle {
     property <bool> not-set-up: root.kind == ToastKind.setup-failed || root.kind == ToastKind.setup-offline
         || root.kind == ToastKind.setup-key || root.kind == ToastKind.setup-processor || root.kind == ToastKind.setup-no-version
         || root.kind == ToastKind.setup-blocked || root.kind == ToastKind.setup-full || root.kind == ToastKind.setup-stopped
-        || root.kind == ToastKind.setup-download;
+        || root.kind == ToastKind.setup-download || root.kind == ToastKind.update-stopped;
     property <bool> not-downloaded: root.kind == ToastKind.download-failed || root.kind == ToastKind.download-denied
         || root.kind == ToastKind.download-missing || root.kind == ToastKind.disk-full;
     property <bool> not-uploaded: root.kind == ToastKind.upload-failed || root.kind == ToastKind.upload-denied
@@ -42,15 +42,18 @@ component Toast inherits Rectangle {
             ? @tr("The list of servers could not be read")
         : root.downloaded ? @tr("Downloaded")
         : root.kind == ToastKind.uploaded-partly ? @tr("Uploaded")
-        : root.kind == ToastKind.work-stopped ? @tr("Stopped")
+        : root.kind == ToastKind.work-stopped || root.kind == ToastKind.update-stopped ? @tr("Stopped")
         : root.kind == ToastKind.server-full ? @tr("The disk of the server is full")
         : root.not-uploaded ? @tr("Not uploaded")
         : root.not-removed || root.kind == ToastKind.remove-protected ? @tr("Not deleted")
         : root.not-unpacked || root.kind == ToastKind.extract-password ? @tr("Not unpacked")
         : root.kind == ToastKind.packed-partly ? @tr("Packed")
         : root.not-packed ? @tr("Not packed")
+        : root.not-set-up && root.toast.updating ? @tr("Not updated, all is as before")
         : root.not-installed || root.not-set-up ? @tr("Not installed")
         : root.kind == ToastKind.setup-done ? @tr("Ready to start")
+        : root.kind == ToastKind.setup-updated ? @tr("Updated")
+        : root.kind == ToastKind.update-kept ? @tr("Your changes were kept")
         : root.kind == ToastKind.mods-added ? @tr("Mods added")
         : root.kind == ToastKind.mod-there ? @tr("Nothing to add")
         : root.kind == ToastKind.switch-failed ? @tr("That did not work")
@@ -63,14 +66,19 @@ component Toast inherits Rectangle {
             ? @tr("Inkeeper starts with the defaults. The old file is kept as {}", toast.detail)
         : root.kind == ToastKind.servers-set-aside
             ? @tr("Inkeeper starts with an empty list. The old file is kept as {}", toast.detail)
-        : root.kind == ToastKind.downloaded-partly || root.kind == ToastKind.uploaded-partly
-            || root.kind == ToastKind.packed-partly
+        : root.kind == ToastKind.uploaded-partly
+            ? @tr("Left out: {0}. They cannot be read here or replaced on the server, or are links to folders.\n{1}", toast.count, toast.detail)
+        : root.kind == ToastKind.downloaded-partly || root.kind == ToastKind.packed-partly
             ? @tr("Left out: {}. These are files without permission to read, special files and links to folders.", toast.detail)
         : root.kind == ToastKind.work-stopped
             ? @tr("The connection to the server was closed before all files were done.")
         : root.kind == ToastKind.upload-denied ? @tr("No permission to write to {}", toast.detail)
         : root.kind == ToastKind.upload-missing ? @tr("{} is no longer on the server", toast.detail)
         : root.kind == ToastKind.server-full ? @tr("There is no room on the server for {}", toast.detail)
+        : root.kind == ToastKind.remove-denied && root.toast.count > 1
+            ? @tr("No permission to delete {0}. Left in total: {1}. Everything else is deleted.", toast.detail, toast.count)
+        : root.kind == ToastKind.remove-failed && root.toast.count > 1
+            ? @tr("Left in total: {0}. Everything else is deleted. The first one: {1}", toast.count, toast.detail)
         : root.kind == ToastKind.remove-denied ? @tr("No permission to delete {}", toast.detail)
         : root.kind == ToastKind.remove-protected ? @tr("The server needs {} to work.", toast.detail)
         : root.kind == ToastKind.extract-denied ? @tr("No permission to read {} or to write beside it", toast.detail)
@@ -99,6 +107,11 @@ component Toast inherits Rectangle {
             ? @tr("The server could not download everything, or it arrived damaged. Try it again later.\n{}", toast.detail)
         : root.kind == ToastKind.setup-full ? @tr("There is no room on the server for {}", toast.detail)
         : root.kind == ToastKind.setup-stopped ? @tr("The connection was lost while setting up {}", toast.detail)
+        : root.kind == ToastKind.update-stopped
+            ? @tr("The connection was lost while updating {}. Nothing is lost, but look under Addons whether the server runs.", toast.detail)
+        : root.kind == ToastKind.setup-updated ? @tr("The version before is kept in {}", toast.detail)
+        : root.kind == ToastKind.update-kept
+            ? @tr("The new version has changed these files as well. What it has brought is in the folder new-from-pack.\n{}", toast.detail)
         : root.kind == ToastKind.mods-added ? @tr("They work after the next start of the server.\n{}", toast.detail)
         : root.kind == ToastKind.mod-there ? @tr("{} and everything it needs is there already.", toast.detail)
         : root.kind == ToastKind.name-taken ? @tr("{} is there already. Nothing is ever replaced.", toast.detail)
@@ -116,7 +129,8 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.download-missing ? @tr("{} is no longer on the server", toast.detail)
         : root.kind == ToastKind.disk-full ? @tr("There is no room on this computer for {}", toast.detail)
         : toast.detail;
-    property <string> action: root.failed ? @tr("Try again") : root.downloaded ? @tr("Show in folder") : "";
+    property <string> action: root.failed ? @tr("Try again") : root.downloaded ? @tr("Show in folder")
+        : root.kind == ToastKind.open-too-big || root.kind == ToastKind.open-no-text ? @tr("Download") : "";
 
     width: 360px;
     border-radius: Theme.radius;
@@ -130,10 +144,10 @@ component Toast inherits Rectangle {
     accessible-label: root.title;
     accessible-description: root.message;
 
-    // A failure stays until it is retried or dismissed.
+    // A failure stays until it is retried or dismissed, and so does what may need a decision.
     Timer {
         interval: 10s;
-        running: !root.failed && Pointed.toast != root.toast.id;
+        running: !root.failed && root.kind != ToastKind.update-kept && Pointed.toast != root.toast.id;
         triggered => { Actions.dismiss-toast(root.toast.id); }
     }
     // Around the content, because a button would hide the pointer from an area beside it.
@@ -164,7 +178,10 @@ component Toast inherits Rectangle {
                     height: 28px;
                     text: root.title;
                 }
-                Prose { text: root.message; }
+                Prose {
+                    accessible-label: @tr("Message");
+                    text: root.message;
+                }
                 if root.action != "": HorizontalLayout {
                     alignment: start;
                     TextButton {

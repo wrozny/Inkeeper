@@ -15,7 +15,7 @@ use inkeeper_core::{
     pack::{download_zip, pack, upload_packed},
     remove::{self, remove},
     servers::Server,
-    setups::minecraft,
+    setups::{minecraft, update},
     terminal::{self, Input, Size},
     tools,
     transfer::{self, Progress, download},
@@ -316,6 +316,10 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             let made = minecraft::install(connection, &order, key.as_deref(), progress);
             return Outcome::SetUp(made.await);
         }
+        Job::Update { to, key } => {
+            let updated = update::update(connection, &to, key.as_deref(), progress);
+            return Outcome::Updated(updated.await);
+        }
         Job::AddMod {
             to, project, key, ..
         } => {
@@ -346,8 +350,11 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             from,
             folder,
             number,
+            taken,
         } => Outcome::Uploaded(match files {
-            Ok(files) => upload_packed(connection, &files, &from, &folder, number, progress).await,
+            Ok(files) => {
+                upload_packed(connection, &files, &from, &folder, number, taken, progress).await
+            }
             Err(problem) => Err(problem.into()),
         }),
         Job::Remove { path, entry } => Outcome::Removed(match files {
@@ -358,6 +365,7 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
         | Job::Pack { .. }
         | Job::Install { .. }
         | Job::SetUp { .. }
+        | Job::Update { .. }
         | Job::AddMod { .. } => {
             unreachable!("done above")
         }
@@ -416,6 +424,7 @@ pub fn is_gone(outcome: &Outcome) -> bool {
             | Outcome::Packed(Err(extract::Failure::Gone(_)))
             | Outcome::Installed(Err(tools::Failure::Gone(_)))
             | Outcome::SetUp(Err(minecraft::Failure::Gone(_)))
+            | Outcome::Updated(Err(minecraft::Failure::Gone(_)))
             | Outcome::ModAdded(Err(minecraft::Failure::Gone(_)))
     )
 }

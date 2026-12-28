@@ -4,7 +4,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CheckBox, Field, Icon, Label, Labeled, Muted, Prose, TextButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
-import { State, Actions, ArchiveProblem, DropKind, FileKind, FileRow, NameKind, NameProblem } from "state.slint";
+import { State, Actions, ArchiveProblem, DropAnswer, DropKind, FileKind, FileRow, NameKind, NameProblem } from "state.slint";
 
 export component RemoveFileDialog inherits Dialog {
     in property <FileRow> file;
@@ -21,11 +21,11 @@ export component RemoveFileDialog inherits Dialog {
     }
     Label {
         text: root.several
-                ? @tr("They are deleted from the server, folders with everything in them. There is no recycle bin to get them back from.")
-            : root.file.link ? @tr("Only the link is deleted, not what it leads to.")
+                ? @tr("They are deleted from {}, folders with everything in them. There is no recycle bin to get them back from.", State.server.name)
+            : root.file.link ? @tr("Only the link is deleted from {}, not what it leads to.", State.server.name)
             : root.file.kind == FileKind.folder
-                ? @tr("Everything in it is deleted from the server. There is no recycle bin to get it back from.")
-            : @tr("It is deleted from the server. There is no recycle bin to get it back from.");
+                ? @tr("Everything in it is deleted from {}. There is no recycle bin to get it back from.", State.server.name)
+            : @tr("It is deleted from {}. There is no recycle bin to get it back from.", State.server.name);
         wrap: word-wrap;
     }
     HorizontalLayout {
@@ -51,11 +51,12 @@ export component RemoveFileDialog inherits Dialog {
 export component DropDialog inherits Dialog {
     property <DropKind> kind: State.drop.kind;
     property <bool> several: State.drop.count > 1;
-    function answer() {
-        Actions.answer-drop(true, never.checked);
+    property <bool> taken: State.drop.taken > 0;
+    function answer(answer: DropAnswer) {
+        Actions.answer-drop(answer, never.checked);
         root.close();
     }
-    accepted => { root.answer(); }
+    accepted => { root.answer(DropAnswer.keep-both); }
     init => { never.checked = false; }
 
     title: root.kind == DropKind.upload
@@ -73,6 +74,18 @@ export component DropDialog inherits Dialog {
             font-weight: 600;
         }
     }
+    if root.taken: Labeled {
+        label: @tr("Already there");
+        Prose {
+            accessible-label: @tr("Already there");
+            text: State.drop.taken-names;
+            wrap: char-wrap;
+        }
+    }
+    if root.taken && State.drop.taken-folder: Label {
+        text: @tr("In a folder only files with the same name are replaced. Everything else in it stays.");
+        wrap: word-wrap;
+    }
     if root.kind == DropKind.hand-over: Label {
         text: @tr("The program you have dropped it on gets a copy.");
         wrap: word-wrap;
@@ -88,18 +101,33 @@ export component DropDialog inherits Dialog {
             alignment: center;
             // The box lines up with the texts.
             padding-left: -6px;
-            never := CheckBox { label: @tr("Do not ask again"); }
+            // A name that is taken is always worth a question.
+            never := CheckBox {
+                visible: !root.taken;
+                width: root.taken ? 0px : self.preferred-width;
+                label: @tr("Do not ask again");
+            }
         }
         TextButton {
             label: @tr("Cancel");
             clicked => { root.close(); }
         }
+        if root.taken && State.drop.taken < State.drop.count: TextButton {
+            label: @tr("Skip");
+            clicked => { root.answer(DropAnswer.skip); }
+        }
+        if root.taken: TextButton {
+            label: @tr("Replace");
+            danger: true;
+            clicked => { root.answer(DropAnswer.replace); }
+        }
         TextButton {
-            label: root.kind == DropKind.upload ? @tr("Upload")
+            label: root.taken ? @tr("Keep both")
+                : root.kind == DropKind.upload ? @tr("Upload")
                 : root.kind == DropKind.move ? @tr("Move")
                 : @tr("Download");
             main: true;
-            clicked => { root.answer(); }
+            clicked => { root.answer(DropAnswer.keep-both); }
         }
     }
 }

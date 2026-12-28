@@ -7,12 +7,12 @@
 use super::{
     curseforge::{self, File},
     script,
-    versions::{self, Kind, Program, Remote},
+    versions::{self, Greg, Kind, Program, Remote},
 };
 use crate::{command, connection::Connection, extract, transfer::Progress, web};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, Write},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -52,6 +52,8 @@ pub enum Step {
     Program = 3,
     Mods = 4,
     Finish = 5,
+    Stop = 6,
+    Copy = 7,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,12 +110,24 @@ pub struct About {
     /// The modpack with its version.
     #[serde(default)]
     pub pack: String,
+    /// The modpack on CurseForge and the file of it that is installed. 0 when it comes from elsewhere.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub project: u32,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub file: u32,
     /// Projects of CurseForge that are in it, as far as they are known.
     #[serde(default)]
     pub mods: Vec<u32>,
+    /// Which of them a file belongs to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, u32>,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
+}
+
+fn is_none(number: &u32) -> bool {
+    *number == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,11 +207,10 @@ fn folder_name(name: &str) -> String {
     let name: String = (name.chars())
         .map(|one| if safe(one) { one } else { '-' })
         .collect();
-    let name = name.trim_matches(['-', '.']);
-    if name.is_empty() {
-        "minecraft".into()
-    } else {
-        name.into()
+    match name.trim_matches(['-', '.']) {
+        // The copies of others are in the last one.
+        "" | "backups" => "minecraft".into(),
+        name => name.into(),
     }
 }
 
@@ -215,9 +228,13 @@ impl Write for Lines<'_> {
         while let Some(end) = self.open.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.open.drain(..=end).collect();
             let line = String::from_utf8_lossy(&line).trim_end().to_owned();
-            match line.strip_prefix("at ").map(str::parse) {
-                Some(Ok(done)) => self.progress.done.store(done, Ordering::Relaxed),
-                _ => self.said.push(line),
+            let number = |word: &str| line.strip_prefix(word)?.parse().ok();
+            if let Some(done) = number("at ") {
+                self.progress.done.store(done, Ordering::Relaxed);
+            } else if let Some(total) = number("of ") {
+                self.progress.total.store(total, Ordering::Relaxed);
+            } else {
+                self.said.push(line);
             }
         }
         // No step has that much to say.
@@ -233,35 +250,45 @@ impl Write for Lines<'_> {
 }
 
 /// A draft on the server, and how to work on it.
-struct Site<'a> {
-    connection: &'a Connection,
-    progress: &'a Progress,
-    key: &'a str,
-    draft: String,
+pub(super) struct Site<'a> {
+    pub connection: &'a Connection,
+    pub progress: &'a Progress,
+    pub key: &'a str,
+    pub draft: String,
 }
 
-struct Fetch {
+pub(super) struct Fetch {
     name: String,
     remote: Remote,
 }
 
 impl Site<'_> {
-    fn begins(&self, step: Step, files: &[Fetch]) {
+    pub fn begins(&self, step: Step, files: &[Fetch]) {
         let total = files.iter().map(|file| file.remote.size).sum();
         self.progress.done.store(0, Ordering::Relaxed);
         self.progress.total.store(total, Ordering::Relaxed);
         self.progress.step.store(step as u32, Ordering::Relaxed);
     }
 
-    /// Returns what the step has said behind `word`.
-    async fn run(
+    /// Returns the lines the step has said.
+    pub async fn run(
         &self,
         step: &str,
         arguments: &[&str],
         files: &[Fetch],
-        word: &str,
-    ) -> Result<Option<String>, Failure> {
-        let mut input = format!("{}\n", self.key);
+    ) -> Result<Vec<String>, Failure> {
+        self.run_with(step, arguments, files, "").await
+    }
+
+    /// The same with what `inkeeper.json` will say. It can be too long for an argument.
+    async fn run_with(
+        &self,
+        step: &str,
+        arguments: &[&str],
+        files: &[Fetch],
+        about: &str,
+    ) -> Result<Vec<String>, Failure> {
+        let mut input = format!("{}\n{about}\n", self.key);
         for file in files {
             let Remote { url, sum, .. } = &file.remote;
             let flag = if may_have_key(url) { "key" } else { "-" };
@@ -277,7 +304,13 @@ impl Site<'_> {
         input += ".\n";
         let mut all = vec![step.as_bytes(), self.draft.as_bytes()];
         all.extend(arguments.iter().map(|one| one.as_bytes()));
-        let line = command::script(&[extract::PYTHON, script::SETUP].concat(), &all);
+        let program = [
+            extract::PYTHON,
+            script::UPDATE,
+            script::RUNNING,
+            script::SETUP,
+        ];
+        let line = command::script(&program.concat(), &all);
         let mut lines = Lines {
             progress: self.progress,
             open: Vec::new(),
@@ -287,16 +320,33 @@ impl Site<'_> {
             command::run_watched(self.connection, &line, input.as_bytes(), &mut lines).await?;
         let errors = String::from_utf8_lossy(&output.errors).trim().to_owned();
         match output.status {
-            Some(0) => {
-                let mut said = lines.said.into_iter();
-                Ok(said.find_map(|line| Some(line.strip_prefix(word)?.trim().to_owned())))
-            }
+            Some(0) => Ok(lines.said),
             _ if errors.contains("No space left") => Err(Failure::DiskFull),
             Some(92) if errors.contains(" 401") || errors.contains(" 403") => Err(Failure::Key),
             Some(92) => Err(Failure::Download(errors)),
             _ => Err(Failure::Other(errors)),
         }
     }
+
+    /// Writes the scripts and what is known about it.
+    pub async fn describe(&self, about: &About, memory: u32, starts: &str) -> Result<(), Failure> {
+        let (start, stop) = scripts(memory, about.java, starts);
+        let about = written(about)?;
+        self.run_with("scripts", &[&start, &stop], &[], &about)
+            .await
+            .map(drop)
+    }
+}
+
+fn written(about: &About) -> Result<String, Failure> {
+    serde_json::to_string(about).map_err(|error| Failure::Other(error.to_string()))
+}
+
+/// What stands behind a word in the lines a step has said.
+pub(super) fn said(lines: &[String], word: &str) -> Option<String> {
+    lines
+        .iter()
+        .find_map(|line| Some(line.strip_prefix(word)?.trim().to_owned()))
 }
 
 /// The key is only for CurseForge, whatever address somebody has written into a pack.
@@ -315,7 +365,7 @@ fn fetch(name: &str, remote: Remote) -> Vec<Fetch> {
 }
 
 /// Different for each, also when two are made at once.
-fn draft_name() -> String {
+pub(super) fn draft_name() -> String {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -325,7 +375,7 @@ fn draft_name() -> String {
 }
 
 /// The path of the home folder, which the scripts need written out.
-async fn home(connection: &Connection) -> Result<String, Failure> {
+pub(super) async fn home(connection: &Connection) -> Result<String, Failure> {
     let output = command::run(connection, b"echo \"home:$HOME\"", None, command::LIMIT).await?;
     let text = String::from_utf8_lossy(&output.out);
     // The shell of the user may greet before.
@@ -363,46 +413,109 @@ pub async fn install(
             .unwrap_or_default(),
         draft: format!("{home}/minecraft/{}", draft_name()),
     };
-    site.run("begin", &[], &[], "").await?;
+    site.run("begin", &[], &[]).await?;
     let made = make(&site, &host, order).await;
     if made.is_err() {
         // When the connection is lost, the server does it alone.
-        let _ = site.run("drop", &[], &[], "").await;
+        let _ = site.run("drop", &[], &[]).await;
     }
     made
 }
 
-async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, Failure> {
-    let mut mods = Vec::new();
-    let mut pack = String::new();
-    let program = match &order.from {
-        From::Plain { kind, game } => versions::program(*kind, game, None).await?,
-        From::TerraFirmaGreg => {
-            let greg = versions::terrafirmagreg().await?;
-            let program = versions::program(Kind::Forge, &greg.game, Some(&greg.forge)).await?;
-            pack = format!("TerraFirmaGreg {}", greg.version);
-            enough_room(host, greg.pack.size)?;
-            let files = fetch("pack.zip", greg.pack);
-            site.begins(Step::Pack, &files);
-            let has_mods = site.run("serverpack", &[], &files, "has mods").await?;
-            has_mods.ok_or_else(|| Failure::Other("no mods in the server pack".into()))?;
-            program
+/// A version of a modpack that can be downloaded.
+pub(super) enum Release {
+    Greg(Box<Greg>),
+    /// Its file for players, and the one for servers if there is one.
+    Curse(Box<(File, Option<File>)>),
+}
+
+pub(super) const GREG: &str = "TerraFirmaGreg ";
+
+impl Release {
+    pub async fn curse(key: &str, project: u32, game: Option<&str>) -> Result<Self, Failure> {
+        let found = curseforge::pack(key, project, game).await?;
+        Ok(Self::Curse(Box::new(found)))
+    }
+
+    pub async fn greg(version: Option<&str>) -> Result<Self, Failure> {
+        let found = versions::terrafirmagreg(version).await?;
+        Ok(Self::Greg(Box::new(found)))
+    }
+
+    /// With its version.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Greg(greg) => format!("{GREG}{}", greg.version),
+            Self::Curse(found) => found.0.display_name.clone(),
         }
-        From::Pack { project } => {
-            let (program, name) = curse_pack(site, host, *project, &mut mods).await?;
-            pack = name;
-            program
+    }
+
+    /// Its number on CurseForge, 0 when it is not from there.
+    pub fn file(&self) -> u32 {
+        match self {
+            Self::Greg(_) => 0,
+            Self::Curse(found) => found.0.id,
         }
+    }
+}
+
+/// What a modpack has put into the draft.
+#[derive(Default)]
+pub(super) struct Pack {
+    pub name: String,
+    pub file: u32,
+    /// Projects of CurseForge, and which files belong to them.
+    pub mods: Vec<u32>,
+    pub names: BTreeMap<String, u32>,
+}
+
+/// Puts a modpack into the draft, and tells what it runs on.
+pub(super) async fn unpack(
+    site: &Site<'_>,
+    host: &Host,
+    release: Release,
+) -> Result<(Program, Pack), Failure> {
+    let mut pack = Pack {
+        name: release.name(),
+        file: release.file(),
+        ..Default::default()
     };
+    let program = match release {
+        Release::Greg(greg) => {
+            let program = versions::program(Kind::Forge, &greg.game, Some(&greg.forge)).await?;
+            greg_pack(site, host, greg.pack).await?;
+            program
+        }
+        Release::Curse(found) => curse_pack(site, host, found.0, found.1, &mut pack).await?,
+    };
+    site.run("remember", &[], &[]).await?;
+    Ok((program, pack))
+}
 
-    let java = versions::java(program.java, &host.processor, host.musl).await?;
-    let java = java.ok_or_else(|| Failure::Processor(host.processor.clone()))?;
-    let files = fetch("java.tar.gz", java);
-    site.begins(Step::Java, &files);
-    let major = program.java.to_string();
-    site.run("java", &[&major], &files, "").await?;
+pub(super) async fn greg_pack(site: &Site<'_>, host: &Host, pack: Remote) -> Result<(), Failure> {
+    enough_room(host, pack.size)?;
+    let files = fetch("pack.zip", pack);
+    site.begins(Step::Pack, &files);
+    let lines = site.run("serverpack", &[], &files).await?;
+    said(&lines, "has mods")
+        .map(drop)
+        .ok_or_else(|| Failure::Other("no mods in the server pack".into()))
+}
 
-    let starts = install_program(site, &program, &major).await?;
+async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, Failure> {
+    let release = match &order.from {
+        From::Plain { .. } => None,
+        From::TerraFirmaGreg => Some(Release::greg(None).await?),
+        From::Pack { project } => Some(Release::curse(site.key, *project, None).await?),
+    };
+    let (program, pack) = match (&order.from, release) {
+        (_, Some(release)) => unpack(site, host, release).await?,
+        (From::Plain { kind, game }, None) => {
+            (versions::program(*kind, game, None).await?, Pack::default())
+        }
+        _ => unreachable!("only a plain one has no pack"),
+    };
+    let starts = install_all(site, host, &program).await?;
 
     site.begins(Step::Finish, &[]);
     let taken: HashSet<u16> = host.servers.iter().map(|one| one.about.port).collect();
@@ -415,22 +528,39 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         loader: program.loader,
         java: program.java,
         port,
-        pack,
-        mods,
+        pack: pack.name,
+        project: match order.from {
+            From::Pack { project } => project,
+            _ => 0,
+        },
+        file: pack.file,
+        mods: pack.mods,
+        names: pack.names,
         other: BTreeMap::new(),
     };
-    let json = serde_json::to_string(&about).map_err(|error| Failure::Other(error.to_string()))?;
-    let (start, stop) = scripts(order.memory, program.java, &starts);
+    site.describe(&about, order.memory, &starts).await?;
     let name = folder_name(&order.name);
-    let arguments = [&name, &json, &start, &stop, &port.to_string()];
-    let place = site
-        .run("finish", &arguments.map(String::as_str), &[], "place ")
-        .await?;
+    let lines = site.run("finish", &[&name, &port.to_string()], &[]).await?;
     Ok(Minecraft {
-        folder: place.ok_or_else(|| Failure::Other(String::new()))?,
+        folder: said(&lines, "place ").ok_or_else(|| Failure::Other(String::new()))?,
         state: State::Off,
         about,
     })
+}
+
+/// Java and the game itself. Returns what stands between Java and the end of the line that starts it.
+pub(super) async fn install_all(
+    site: &Site<'_>,
+    host: &Host,
+    program: &Program,
+) -> Result<String, Failure> {
+    let java = versions::java(program.java, &host.processor, host.musl).await?;
+    let java = java.ok_or_else(|| Failure::Processor(host.processor.clone()))?;
+    let files = fetch("java.tar.gz", java);
+    site.begins(Step::Java, &files);
+    let major = program.java.to_string();
+    site.run("java", &[&major], &files).await?;
+    install_program(site, program, &major).await
 }
 
 /// The zip, what is in it, and the game that grows from it.
@@ -445,16 +575,17 @@ fn enough_room(host: &Host, pack: u64) -> Result<(), Failure> {
 async fn curse_pack(
     site: &Site<'_>,
     host: &Host,
-    project: u32,
-    mods: &mut Vec<u32>,
-) -> Result<(Program, String), Failure> {
-    let (file, server) = curseforge::pack(site.key, project).await?;
+    file: File,
+    server: Option<File>,
+    pack: &mut Pack,
+) -> Result<Program, Failure> {
     let blocked = |file: &File| Failure::Blocked(vec![file.display_name.clone()]);
     let remote = file.remote().ok_or_else(|| blocked(&file))?;
     enough_room(host, remote.size)?;
     let files = fetch("pack.zip", remote);
     site.begins(Step::Pack, &files);
-    let text = site.run("pack", &[], &files, "manifest ").await?;
+    let lines = site.run("pack", &[], &files).await?;
+    let text = said(&lines, "manifest ");
     let manifest = text.as_deref().and_then(curseforge::manifest);
     let manifest = manifest.ok_or(Failure::NoVersion)?;
     let (kind, loader) = manifest.loader.ok_or(Failure::NoVersion)?;
@@ -465,25 +596,26 @@ async fn curse_pack(
         enough_room(host, remote.size)?;
         let files = fetch("pack.zip", remote);
         site.begins(Step::Pack, &files);
-        has_mods = site
-            .run("serverpack", &[], &files, "has mods")
-            .await?
-            .is_some();
+        let lines = site.run("serverpack", &[], &files).await?;
+        has_mods = said(&lines, "has mods").is_some();
     }
     let listed = curseforge::mods_of_pack(site.key, &manifest.files).await?;
-    mods.extend(listed.files.iter().map(|file| file.mod_id));
+    for file in &listed.files {
+        pack.mods.push(file.mod_id);
+        pack.names.insert(file.file_name.clone(), file.mod_id);
+    }
     if has_mods {
-        site.run("overrides", &["none"], &[], "").await?;
+        site.run("overrides", &["none"], &[]).await?;
     } else {
         if !listed.blocked.is_empty() {
             return Err(Failure::Blocked(listed.blocked));
         }
         let files = fetches(listed.files);
         site.begins(Step::Mods, &files);
-        site.run("overrides", &["all"], &[], "").await?;
-        site.run("mods", &[], &files, "").await?;
+        site.run("overrides", &["all"], &[]).await?;
+        site.run("mods", &[], &files).await?;
     }
-    Ok((program, file.display_name))
+    Ok(program)
 }
 
 fn fetches(files: Vec<File>) -> Vec<Fetch> {
@@ -511,8 +643,8 @@ async fn install_program(
     };
     let files = fetch(name, program.file.clone());
     site.begins(Step::Program, &files);
-    let starts = site.run(step, &[java], &files, "starts ").await?;
-    let starts = starts.unwrap_or_default();
+    let lines = site.run(step, &[java], &files).await?;
+    let starts = said(&lines, "starts ").unwrap_or_default();
     // It becomes a part of a script.
     let safe = |one: char| one.is_ascii_alphanumeric() || " @./_-+=:".contains(one);
     if starts.trim() == "-jar" || starts.is_empty() || !starts.chars().all(safe) {
@@ -553,6 +685,64 @@ pub async fn switch(connection: &Connection, folder: &str, on: bool) -> Result<(
     Err(Failure::Other(said.trim().to_owned()))
 }
 
+/// A file in the folder of the mods.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mod {
+    pub file: String,
+    /// It was taken out and lies beside the others, so that it can be put back.
+    pub removed: bool,
+}
+
+/// The mods of a Minecraft in the order of their names, those that were taken out as well.
+pub async fn mods(connection: &Connection, folder: &str) -> Result<Vec<Mod>, Failure> {
+    let line = command::script(
+        r#"cd "$1" || exit 1
+for file in mods/*.jar mods-removed/*.jar; do [ -e "$file" ] && echo "$file"; done
+echo "that is all""#,
+        &[folder.as_bytes()],
+    );
+    let output = command::run(connection, &line, None, command::LIMIT).await?;
+    if output.status != Some(0) {
+        let said = String::from_utf8_lossy(&output.errors);
+        return Err(Failure::Other(said.trim().to_owned()));
+    }
+    let text = String::from_utf8_lossy(&output.out);
+    let mods = text.lines().filter_map(|line| {
+        let (folder, file) = line.split_once('/')?;
+        let (removed, file) = (folder == "mods-removed", file.to_owned());
+        (removed || folder == "mods").then_some(Mod { file, removed })
+    });
+    let mut mods: Vec<Mod> = mods.collect();
+    mods.sort_by_cached_key(|one| (one.file.to_lowercase(), one.removed));
+    Ok(mods)
+}
+
+/// Takes a mod out, or puts it back. A game that runs notices it at its next start.
+pub async fn switch_mod(
+    connection: &Connection,
+    folder: &str,
+    file: &str,
+    on: bool,
+) -> Result<(), Failure> {
+    let (from, to) = if on {
+        ("mods-removed", "mods")
+    } else {
+        ("mods", "mods-removed")
+    };
+    let line = command::script(
+        r#"cd "$1" && mkdir -p "$3" || exit 1
+[ ! -e "$3/$4" ] || { echo "$3/$4 is there already" >&2; exit 1; }
+mv -- "$2/$4" "$3/$4""#,
+        &[folder, from, to, file].map(str::as_bytes),
+    );
+    let output = command::run(connection, &line, None, command::LIMIT).await?;
+    if output.status == Some(0) {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.errors);
+    Err(Failure::Other(said.trim().to_owned()))
+}
+
 /// Adds a mod with everything it needs. Returns the names of the new files, none when it is there
 /// already.
 pub async fn add_mod(
@@ -562,10 +752,9 @@ pub async fn add_mod(
     key: &str,
     progress: &Progress,
 ) -> Result<Vec<String>, Failure> {
-    let line = command::script("ls \"$1/mods\"", &[server.folder.as_bytes()]);
-    let output = command::run(connection, &line, None, command::LIMIT).await?;
-    let names = String::from_utf8_lossy(&output.out);
-    let names: Vec<String> = names.lines().map(str::to_owned).collect();
+    let all = mods(connection, &server.folder).await?;
+    let (off, on): (Vec<Mod>, Vec<Mod>) = all.into_iter().partition(|one| one.removed);
+    let names: Vec<String> = on.into_iter().map(|one| one.file).collect();
     // As it is now: the window may have looked a while ago.
     let host = look(connection).await?;
     let fresh = host
@@ -573,6 +762,12 @@ pub async fn add_mod(
         .into_iter()
         .find(|one| one.folder == server.folder);
     let mut about = fresh.ok_or(Failure::NoVersion)?.about;
+    // Without those that were taken out meanwhile.
+    let mut files: HashMap<u32, bool> = HashMap::new();
+    for (name, project) in &about.names {
+        *files.entry(*project).or_default() |= names.contains(name);
+    }
+    about.mods.retain(|id| files.get(id) != Some(&false));
     let has: HashSet<u32> = about.mods.iter().copied().collect();
     let found = curseforge::with_needs(key, project, &about.game, about.kind, &has, &names).await?;
     if !found.blocked.is_empty() {
@@ -581,10 +776,19 @@ pub async fn add_mod(
     if found.files.is_empty() {
         return Ok(Vec::new());
     }
-    about
-        .mods
-        .extend(found.files.iter().map(|file| file.mod_id));
-    let json = serde_json::to_string(&about).map_err(|error| Failure::Other(error.to_string()))?;
+    for file in &found.files {
+        about.mods.push(file.mod_id);
+        about.names.insert(file.file_name.clone(), file.mod_id);
+    }
+    // They would come back beside the new ones.
+    let new: HashSet<String> = (found.files.iter())
+        .map(|file| curseforge::stem(&file.file_name))
+        .collect();
+    let old = off.into_iter().map(|one| one.file);
+    let old: Vec<String> = old
+        .filter(|name| new.contains(&curseforge::stem(name)))
+        .collect();
+    let json = written(&about)?;
     let site = Site {
         connection,
         progress,
@@ -594,9 +798,11 @@ pub async fn add_mod(
     let files = fetches(found.files);
     site.begins(Step::Mods, &files);
     let names = files.iter().map(|file| file.name.clone()).collect();
-    let added = site.run("add", &[&server.folder, &json], &files, "").await;
+    let added = site
+        .run_with("add", &[&server.folder, &old.join("\n")], &files, &json)
+        .await;
     if added.is_err() {
-        let _ = site.run("drop", &[], &[], "").await;
+        let _ = site.run("drop", &[], &[]).await;
     }
     added.map(|_| names)
 }
