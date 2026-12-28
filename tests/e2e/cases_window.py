@@ -1212,10 +1212,13 @@ def window_terminal(env):
     says(window, "welcome " + window.value("Terminal", "TextInput"))
     enter(window, "echo second")
     says(window, "second")
+    enter(window, "trap 'echo > ended' EXIT")
     window.click("Terminal 1", "Tab")
     says(window, "42")
     window.click("Close Terminal 2")
     window.hides("Terminal 2", "Tab")
+    # Nothing of it goes on at the server.
+    window.wait(lambda: (env.files / "ended").exists())
 
     window.shortcut("`")
     window.hides("Terminal", "TextInput")

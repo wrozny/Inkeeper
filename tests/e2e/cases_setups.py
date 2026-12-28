@@ -1,4 +1,4 @@
-"""Scenarios of the addons: Minecraft servers, with an internet that consists of this file."""
+"""Scenarios of the services: Minecraft servers, with an internet that consists of this file."""
 
 import hashlib
 import http.server
@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import zipfile
 
-from cases_window import PYTHON, SUDO_ANY, connected, tool, with_files
+from cases_window import PYTHON, SUDO_ANY, connected, enter, says, tool, with_files
 from harness import case
 
 KEY = "$2a$10$good.key/of-the-test"
@@ -122,10 +122,12 @@ class Web:
         file = {
             "id": number, "modId": project, "displayName": name, "fileName": name, "isAvailable": True,
             "downloadUrl": f"https://edge.forgecdn.net/{number}/{name}" if allowed else None,
-            "fileLength": len(content), "fileDate": "2026-01-01", "releaseType": 1, "gameVersions": ["1.20.1"],
+            "fileLength": len(content), "fileDate": f"2026-01-01T{number:06}", "releaseType": 1, "gameVersions": ["1.20.1"],
             "hashes": [{"value": hashlib.sha1(content).hexdigest(), "algo": 1}],
             "dependencies": [{"modId": one, "relationType": 3} for one in needs]}
-        self.pages[f"api.curseforge.com/v1/mods/{project}/files"] = {"data": [file]}
+        page = f"api.curseforge.com/v1/mods/{project}/files"
+        self.pages[f"{page}/{number}"] = {"data": file}
+        self.pages.setdefault(page, {"data": []})["data"].insert(0, file)
         return file
 
     def finds(self, *projects):
@@ -136,20 +138,21 @@ class Web:
 CURL = 'exec /c/Windows/System32/curl.exe "$@"'
 
 
-def prepared(env, python=True):
+def prepared(env, python=True, **options):
     """A connected window with that internet, and a server that can download and unpack."""
     web = Web()
     tool(env, "curl", CURL)
     if python:
         tool(env, "python3", PYTHON)
-    window, _, _ = with_files(env, INKEEPER_WEB=web.address)
+    window, _, _ = with_files(env, INKEEPER_WEB=web.address, **options)
     return web, window
 
 
 def new_server(window, kind=None):
     """Opens the page for a new one and accepts the terms."""
-    window.click("Addons")
-    window.click("New Minecraft server…")
+    window.click("Services")
+    window.click("Add service…")
+    window.click("Minecraft")
     if kind:
         window.choose("What to set up", kind)
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
@@ -165,13 +168,14 @@ def setups_minecraft(env):
     from the window, and its scripts and settings are in its folder. Without accepting the terms
     nothing happens, and one that is cancelled leaves nothing. It needs no Python."""
     web, window = prepared(env, python=False)
-    window.click("Addons")
+    window.click("Services")
     window.shows("Nothing is set up here yet")
-    window.click("New Minecraft server…")
+    window.click("Add service…")
+    window.click("Minecraft")
     window.choose("What to set up", "Vanilla (without mods)")
     window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
     window.click("Set up")
-    assert window.all("New Minecraft server", "Groupbox") and not web.asked[1:], "it began without the terms"
+    assert window.all("New Minecraft server", "Groupbox") and not any("dl.test" in path for path, _ in web.asked), "it began without the terms"
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
     window.type("Name", "My world")
     web.slow = 30
@@ -181,7 +185,8 @@ def setups_minecraft(env):
     window.wait(lambda: not list((env.files / "minecraft").iterdir()), 20)
 
     web.slow = 0
-    window.click("New Minecraft server…")
+    window.click("Add service…")
+    window.click("Minecraft")
     window.choose("What to set up", "Vanilla (without mods)")
     window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
@@ -202,6 +207,192 @@ def setups_minecraft(env):
     window.click("Stop")
     window.wait(lambda: state() == "Off", 20)
     assert "command stop" in log.read_text()
+
+
+@case
+def setups_console(env):
+    """The console of a running server is a terminal with what it says, and takes commands for it. It is
+    opened only once, and closing it neither asks nor stops the server. When the server is off, a command
+    is answered with that, and after a new start the same console goes on."""
+    web, window = prepared(env)
+    offer_greg(web)
+    new_server(window)
+    window.click("Set up")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    assert not window.all("Console"), "there is no console of a server that is off"
+    state = lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"]
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+    window.shows("Services on 127.0.0.1", "Groupbox")
+    for _ in range(2):
+        window.click("Console")
+        window.hides("Services on 127.0.0.1", "Groupbox")
+        window.shows("TerraFirmaGreg", "Tab")
+        says(window, "Done (1.2s)!")
+        window.click("Services")
+    window.click("Console")
+    assert len(window.all("TerraFirmaGreg", "Tab")) == 1
+    enter(window, "op Steve's friend")
+    says(window, "command op Steve's friend")
+
+    window.click("Services")
+    window.click("Stop")
+    window.wait(lambda: state() == "Off", 20)
+    window.click("Close")
+    enter(window, "list")
+    says(window, "It is not running, so nothing was sent.")
+    window.click("Services")
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+    window.click("Console")
+    enter(window, "say again")
+    says(window, "command say again")
+    window.click("Close TerraFirmaGreg")
+    window.hides("TerraFirmaGreg", "Tab")
+    window.click("Services")
+    window.wait(lambda: state() == "Running")
+    window.click("Stop")
+    window.wait(lambda: state() == "Off", 20)
+
+
+@case
+def setups_options(env):
+    """Memory, players and other settings of a server can be changed, wrong numbers cannot be saved, and
+    whatever else is in its files stays. A running server can be started again with them. A mod is added
+    from a file, again with the same name to replace it. Deleting asks, stops the server and leaves
+    nothing of it, but keeps the others."""
+    jar = env.path / "my mod.jar"
+    jar.write_text("one")
+    web, window = prepared(env, picks=str(jar))
+    offer_greg(web)
+    new_server(window)
+    window.click("Set up")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.click("Add service…")
+    window.click("Minecraft")
+    window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
+    window.type("Name", "Zoo")
+    window.click("Set up")
+    window.wait(lambda: window.all("Zoo", "ListItem"), 30)
+    place, other = folder(env, "TerraFirmaGreg"), folder(env, "Zoo")
+    assert other.exists()
+    state = lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"]
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+    window.click("Options")
+    assert window.value("Most players at once", "TextInput") == "20"
+    window.type("Most players at once", "0")
+    window.wait(lambda: not window.all("Save", "Button")[0].get("accessibleEnabled"))
+    window.type("Most players at once", "7")
+    window.type("Text in the list of servers", "Zażółć")
+    window.choose("Memory", "2 GB")
+    window.choose("Difficulty", "Hard")
+    window.click("Only players on the whitelist may join", "Checkbox")
+    window.click("Save and restart")
+    log = place / "logs" / "console.log"
+    window.wait(lambda: "-Xmx2048M" in log.read_text(), 20)
+    window.wait(lambda: state() == "Running", 20)
+    settings = (place / "server.properties").read_text()
+    for line in ("max-players=7", "motd=Za\\u017c\\u00f3\\u0142\\u0107", "difficulty=hard", "white-list=true",
+                 "level-type=tfc\\:overworld", "server-port=25565"):
+        assert line + "\n" in settings, settings
+    assert "view-distance" not in settings
+    window.click("Options")
+    window.wait(lambda: window.value("Most players at once", "TextInput") == "7")
+    assert window.value("Memory", "Combobox") == "2 GB"
+    window.click("Back")
+
+    window.click("Mods…")
+    window.click("Add mod…")
+    window.shows("my mod.jar", "ListItem")
+    jar.write_text("two")
+    window.click("Add mod…")
+    window.wait(lambda: (place / "mods" / "my mod.jar").read_text() == "two")
+    window.click("Back")
+
+    window.click("Console")
+    window.shows("TerraFirmaGreg", "Tab")
+    window.click("Services")
+    window.click("Options")
+    window.click("Danger zone", "Tab")
+    window.click("Delete service…")
+    window.click("Cancel")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.wait(lambda: not window.all("TerraFirmaGreg", "ListItem"), 20)
+    window.shows("Zoo", "ListItem")
+    window.hides("TerraFirmaGreg", "Tab")
+    assert [path.name for path in place.parent.iterdir()] == ["Zoo"]
+
+
+@case
+def setups_versions(env):
+    """A pack is set up in the version that was chosen, a beta is not suggested, and later it can go to
+    another version and back. A mod is added in the chosen version, and another version of it is taken
+    out then."""
+    web, window = prepared(env)
+    offer_greg(web, "0.12.0", **{"mods__gregtech-1.jar": "gt 1"})
+    offer_greg(web, "0.13.0", **{"mods__gregtech-2.jar": "gt 2"})
+    offer_greg(web, "0.14.0-beta", **{"mods__gregtech-3.jar": "gt 3"})
+    web.pages["api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases"][0]["prerelease"] = True
+    new_server(window)
+    version = lambda: window.value("Version", "Combobox")
+    window.wait(lambda: version() == "0.13.0")
+    window.choose("Version", "0.14.0-beta")
+    window.shows("Its makers call this version unfinished.")
+    window.choose("Version", "0.12.0")
+    window.click("Set up")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    place = folder(env, "TerraFirmaGreg")
+    mods = lambda: sorted(path.name for path in (place / "mods").iterdir())
+    pack = lambda: json.loads((place / "inkeeper.json").read_text())["pack"]
+    assert mods() == ["gregtech-1.jar"] and pack() == "TerraFirmaGreg 0.12.0"
+
+    for name in ("0.14.0-beta", "0.12.0"):
+        window.click("Options")
+        window.click("Version", "Tab")
+        window.wait(lambda: version() == "0.13.0")
+        window.choose("Version", name)
+        window.click("Go back to this version" if name == "0.12.0" else "Update")
+        window.wait(lambda: pack() == f"TerraFirmaGreg {name}", 40)
+        window.wait(lambda: not window.all("Cancel"), 20)
+        if name != "0.12.0":
+            time.sleep(2)
+            assert not window.all("Update…"), "a finished but older version is offered as an update"
+    assert mods() == ["gregtech-1.jar"]
+    window.click("Options")
+    window.click("Version", "Tab")
+    window.wait(lambda: version() == "0.13.0")
+    window.choose("Version", "0.12.0")
+    window.wait(lambda: not window.all("Update", "Button")[0].get("accessibleEnabled"))
+    window.click("Back")
+
+    web.pages["api.curseforge.com/v1/games/432"] = {"data": {}}
+    for number in (1, 2, 3):
+        web.offer(21, 210 + number, f"create-{number}.jar", b"create %d" % number)
+    web.finds((21, "Create"))
+    window.click("Mods…")
+    window.click("Find on CurseForge…")
+    window.click("Enter the key…")
+    window.type("API key", KEY)
+    window.key(window.RETURN)
+    window.shows("Remove key", "Button")
+    window.click("Close")
+    window.click("Services")
+    window.click("Mods…")
+    window.click("Find on CurseForge…")
+    window.click("Create", "ListItem")
+    window.wait(lambda: version() == "create-3.jar")
+    window.choose("Version", "create-1.jar")
+    window.click("Add mod")
+    window.wait(lambda: mods() == ["create-1.jar", "gregtech-1.jar"], 20)
+    window.wait(lambda: window.all("Mods added"))
+    window.click("Create", "ListItem")
+    window.wait(lambda: version() == "create-3.jar")
+    window.choose("Version", "create-2.jar")
+    window.click("Add mod")
+    window.wait(lambda: mods() == ["create-2.jar", "gregtech-1.jar"], 20)
+    assert [path.name for path in (place / "mods-removed").iterdir()] == ["create-1.jar"]
 
 
 @case
@@ -250,7 +441,7 @@ def setups_curseforge(env):
     web.finds((21, "Create"), (31, "Shy"))
     window.click("Mods…")
     window.shows("jei-1.20.1.jar", "ListItem")
-    window.click("Add mods…")
+    window.click("Find on CurseForge…")
     window.click("Create", "ListItem")
     window.click("Add mod")
     window.wait(lambda: (place / "mods" / "flywheel-1.20.1.jar").read_bytes() == b"flywheel", 20)
@@ -272,7 +463,7 @@ def setups_curseforge(env):
     window.wait(lambda: (place / "mods" / "create-1.20.1.jar").exists())
     window.click("Remove")
     window.wait(lambda: not (place / "mods" / "create-1.20.1.jar").exists())
-    window.click("Add mods…")
+    window.click("Find on CurseForge…")
     window.click("Create", "ListItem")
     window.click("Add mod")
     window.wait(lambda: (place / "mods" / "create-1.20.1.jar").exists(), 20)
@@ -288,9 +479,9 @@ def setups_curseforge(env):
     window.process.kill()
     window = env.window(INKEEPER_WEB=web.address)
     connected(window)
-    window.click("Addons")
+    window.click("Services")
     window.click("Update…")
-    window.shows("Big Pack 2.zip")
+    window.wait(lambda: window.value("Version", "Combobox") == "Big Pack 2.zip")
     window.click("Update")
     window.wait(lambda: window.all("Not updated, all is as before"), 30)
     web.pages["edge.forgecdn.net/51/Big Pack 2.zip"] = there
@@ -317,6 +508,7 @@ def offer_greg(web, version="0.13.21", forge="47.4.13", **files):
          "digest": "sha256:" + hashlib.sha256(pack).hexdigest()},
         {"name": "x-docker.yml", "size": 1, "browser_download_url": f"https://{here}-docker.yml"}]}
     releases = "api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases"
+    web.pages.setdefault(releases, []).insert(0, release)
     web.pages[f"{releases}/latest"] = web.pages[f"{releases}/tags/{version}"] = release
     return release["assets"][0]
 
@@ -408,9 +600,9 @@ def update_greg(env, forget_list):
         "config__both.toml": "2", "config__pack.toml": "2", "config__gone.toml": "2", "config__new.toml": "2"})
     window = env.window(INKEEPER_WEB=web.address)
     connected(window)
-    window.click("Addons")
+    window.click("Services")
     window.click("Update…")
-    window.shows("TerraFirmaGreg 0.14.0")
+    window.wait(lambda: window.value("Version", "Combobox") == "0.14.0")
     window.click("Update")
     window.wait(lambda: (place / "mods" / "gregtech-2.jar").exists(), 40)
     window.shows("Updated")
@@ -472,7 +664,7 @@ def setups_update_cancelled(env):
     right, pack["digest"] = pack["digest"], "sha256:" + "0" * 64
     window = env.window(INKEEPER_WEB=web.address)
     connected(window)
-    window.click("Addons")
+    window.click("Services")
     window.click("Update…")
     window.click("Update")
     window.shows("Not updated, all is as before")

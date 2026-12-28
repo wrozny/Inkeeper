@@ -942,8 +942,8 @@ async fn use_terminal(connection: &Connection) {
     // Giving up the input ends it as well.
     let (input, received) = tokio::sync::mpsc::unbounded_channel();
     drop(input);
-    let folder = Some(&b"/home/ubuntu"[..]);
-    let ended = terminal::run(connection, size, folder, received, |_| {});
+    let folder = terminal::in_folder(b"/home/ubuntu");
+    let ended = terminal::run(connection, size, Some(&folder), received, |_| {});
     assert_eq!(ended.await.unwrap(), None);
 }
 

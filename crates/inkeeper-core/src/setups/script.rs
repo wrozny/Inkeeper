@@ -175,10 +175,15 @@ main() {
     mv -- "$1" "$place" || exit 1
     mv -- "$draft" "$1" || { mv -- "$place" "$1"; exit 1; }
     echo "backup $place" ;;
-  # One more mod for a server that is there. None of its files is replaced.
+  # One more mod for a server that is there. None of its files is replaced, but another version of the
+  # mod is taken out.
   add)
     fetch "$draft"
     rm -f "$draft/.failed"
+    printf '%s\n' "$3" | while IFS= read -r name; do
+      [ -z "$name" ] && continue
+      mkdir -p "$1/mods-removed" && mv -f -- "$1/mods/$name" "$1/mods-removed/$name" || exit 1
+    done || exit 1
     for file in "$draft"/*; do
       [ -e "$1/mods/${file##*/}" ] || mv "$file" "$1/mods/" || exit 1
     done
@@ -403,6 +408,54 @@ while running; do
 done
 rm -f .server.pid
 echo "Stopped."
+"#;
+
+/// Deletes a server, after `RUNNING`. It gets another name first, so that no half of one is ever left
+/// among the others.
+pub(super) const DELETE: &str = r#"
+base=$HOME/minecraft name=${1##*/}
+[ -n "$name" ] && [ "$1" -ef "$base/$name" ] && [ -f "$1/inkeeper.json" ] || {
+  echo "There is no server of Inkeeper in $1" >&2
+  exit 1
+}
+cd "$1" || exit 1
+if running; then sh ./stop.sh >&2 || exit 1; fi
+doomed=$base/.inkeeper-deleted-$$
+cd "$base" && mv -- "$name" "$doomed" && rm -rf -- "$doomed"
+"#;
+
+/// Runs a script in bash, whose `read` knows the arrow keys and what was typed before, or in `sh`.
+pub(super) const IN_BASH: &str = r#"
+own=sh
+command -v bash >/dev/null 2>&1 && own=bash
+exec "$own" -c "$1" "$own" "$2" "$3"
+"#;
+
+/// The console of a game in a terminal, after `RUNNING`. It lives beside the game, which keeps running
+/// when it ends. The folder is looked for anew each time, because an update puts another in its place.
+pub(super) const CONSOLE: &str = r#"
+folder=$1 off=$2
+cd "$folder" || exit 1
+tail -n 500 -F "$folder/logs/console.log" 2>/dev/null </dev/null &
+tail=$!
+trap 'kill $tail 2>/dev/null' EXIT
+if [ -n "$BASH_VERSION" ]; then
+  # Names of files are no help here.
+  bind 'set disable-completion on' 2>/dev/null
+  ask() { IFS= read -e -r line && { [ -z "$line" ] || history -s -- "$line"; }; }
+else
+  trap 'exit 130' HUP INT TERM
+  ask() { IFS= read -r line; }
+fi
+while ask; do
+  [ -n "$line" ] || continue
+  # Without the game nobody reads there, and writing would wait for ever.
+  if cd "$folder" 2>/dev/null && running && [ -p .console ]; then
+    printf '%s\n' "$line" > .console
+  else
+    printf '%s\n' "$off"
+  fi
+done
 "#;
 
 /// What the server is like and which Minecrafts are on it. Everything on lines of their own.

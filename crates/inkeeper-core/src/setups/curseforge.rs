@@ -1,7 +1,7 @@
 //! Modpacks and mods of CurseForge. Every question needs the API key of the user, and so does every
 //! download.
 
-use super::versions::{Kind, Remote};
+use super::versions::{Kind, Remote, Version};
 use crate::web::{self, Failure};
 use serde::Deserialize;
 use serde_json::json;
@@ -161,24 +161,70 @@ async fn newest(key: &str, project: u32, fits: &str) -> Result<File, Failure> {
         .ok_or(Failure::Missing)
 }
 
-/// The newest version of a modpack, and what its makers offer for servers, if they do. With a `game`
-/// only among those for this version of it.
+/// The query that finds only what fits.
+fn fitting(game: Option<&str>, kind: Option<Kind>) -> String {
+    let game = game.map(|game| format!("&gameVersion={}", web::encode(game)));
+    let kind = kind.map(|kind| format!("&modLoaderType={}", loader(kind)));
+    game.unwrap_or_default() + &kind.unwrap_or_default()
+}
+
+/// The versions of a modpack or a mod, the newest first.
+pub async fn versions(
+    key: &str,
+    project: u32,
+    game: Option<&str>,
+    kind: Option<Kind>,
+) -> Result<Vec<Version>, Failure> {
+    const PAGE: usize = 50;
+    let fits = fitting(game, kind);
+    let mut files: Vec<File> = Vec::new();
+    // Some have thousands of them, and nobody looks through so many.
+    for page in 0..4 {
+        let start = page * PAGE;
+        let url = format!("{API}/mods/{project}/files?pageSize={PAGE}&index={start}{fits}");
+        let some: Data<Vec<File>> = web::json(&url, Some(key)).await?;
+        let is_last = some.data.len() < PAGE;
+        files.extend(some.data);
+        if is_last {
+            break;
+        }
+    }
+    files.retain(|one| one.is_available && one.is_server_pack != Some(true));
+    files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+    let version = |file: File| Version {
+        id: file.id.to_string(),
+        name: match file.display_name.trim() {
+            "" => file.file_name,
+            name => name.to_owned(),
+        },
+        finished: file.release_type == 1,
+    };
+    Ok(files.into_iter().map(version).collect())
+}
+
+async fn file(key: &str, project: u32, id: u32) -> Result<File, Failure> {
+    let url = format!("{API}/mods/{project}/files/{id}");
+    let found: Data<File> = web::json(&url, Some(key)).await?;
+    Ok(found.data)
+}
+
+/// A version of a modpack, and what its makers offer for servers, if they do. Without a `chosen` file it
+/// is the newest, with a `game` only among those for this version of it.
 pub async fn pack(
     key: &str,
     project: u32,
     game: Option<&str>,
+    chosen: Option<u32>,
 ) -> Result<(File, Option<File>), Failure> {
-    let fits = game.map(|game| format!("&gameVersion={}", web::encode(game)));
-    let file = newest(key, project, &fits.unwrap_or_default()).await?;
-    let server = match file.server_pack_file_id.filter(|id| *id != 0) {
-        None => None,
-        Some(id) => {
-            let url = format!("{API}/mods/{project}/files/{id}");
-            let found: Data<File> = web::json(&url, Some(key)).await?;
-            Some(found.data)
-        }
+    let pack = match chosen {
+        Some(id) => file(key, project, id).await?,
+        None => newest(key, project, &fitting(game, None)).await?,
     };
-    Ok((file, server))
+    let server = match pack.server_pack_file_id.filter(|id| *id != 0) {
+        None => None,
+        Some(id) => Some(file(key, project, id).await?),
+    };
+    Ok((pack, server))
 }
 
 /// What a modpack says about itself.
@@ -301,29 +347,32 @@ pub(super) fn stem(name: &str) -> String {
 }
 
 /// A mod with everything it needs, except for what is there already: by the number of its project,
-/// or by the name of a file, because a server pack does not say which projects it is made of.
+/// or by the name of a file, because a server pack does not say which projects it is made of. A `chosen`
+/// file of the mod itself is taken even when another one is there.
 pub async fn with_needs(
     key: &str,
     project: u32,
+    chosen: Option<u32>,
     game: &str,
     kind: Kind,
     has: &HashSet<u32>,
     names: &[String],
 ) -> Result<Mods, Failure> {
     let there: HashSet<String> = names.iter().map(|name| stem(name)).collect();
-    let fits = format!(
-        "&gameVersion={}&modLoaderType={}",
-        web::encode(game),
-        loader(kind)
-    );
+    let fits = fitting(Some(game), Some(kind));
     let mut mods = Mods::default();
     let mut seen = HashSet::from([project]);
     let mut open = vec![project];
     while let Some(id) = open.pop() {
-        if has.contains(&id) {
+        let chosen = chosen.filter(|_| id == project);
+        if chosen.is_none() && has.contains(&id) {
             continue;
         }
-        let file = match newest(key, id, &fits).await {
+        let found = match chosen {
+            Some(chosen) => file(key, id, chosen).await,
+            None => newest(key, id, &fits).await,
+        };
+        let file = match found {
             Ok(file) => file,
             Err(Failure::Missing) if id != project => {
                 let known = projects(key, &[id]).await?;
@@ -333,7 +382,7 @@ pub async fn with_needs(
             }
             Err(failure) => return Err(failure),
         };
-        if there.contains(&stem(&file.file_name)) {
+        if chosen.is_none() && there.contains(&stem(&file.file_name)) {
             continue;
         }
         let needs = file

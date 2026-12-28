@@ -162,7 +162,17 @@ fn connect(app: &App) {
 
     actions.on_look_at_setups(|| with_shell(Shell::look_at_setups));
     actions.on_switch_setup(|folder, on| with_shell(|s| s.switch_setup(&folder, on)));
-    actions.on_update_setup(|folder| with_shell(|s| s.update_setup(&folder)));
+    actions.on_open_console(|folder, off| with_shell(|s| s.open_console(&folder, &off)));
+    actions.on_delete_setup(|folder| with_shell(|s| s.delete_setup(&folder)));
+    actions.on_look_at_options(|folder| with_shell(|s| s.look_at_options(&folder)));
+    actions.on_save_options(|folder, options, restart| {
+        with_shell(|s| s.save_options(&folder, &options, restart))
+    });
+    actions.on_pick_mods(|folder| with_shell(|s| s.pick_mods(&folder)));
+    actions.on_update_setup(|folder, version| with_shell(|s| s.update_setup(&folder, version)));
+    actions.on_find_versions(|project, folder| {
+        with_shell(|s| s.find_versions(project as u32, &folder))
+    });
     actions.on_look_at_mods(|folder| with_shell(|s| s.look_at_mods(&folder)));
     actions.on_find_mods(|text| with_shell(|s| s.find_mods(&text)));
     actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));
@@ -170,8 +180,8 @@ fn connect(app: &App) {
     actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
     actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
     actions.on_create_setup(|draft| with_shell(|s| s.create_setup(draft)));
-    actions.on_add_mod(|folder, project, name| {
-        with_shell(|s| s.add_mod(&folder, project as u32, name.into()))
+    actions.on_add_mod(|folder, project, version, name| {
+        with_shell(|s| s.add_mod(&folder, project as u32, version, name.into()))
     });
     actions.on_save_key(|key| with_shell(|s| s.save_key(&key)));
     actions.on_forget_key(|| with_shell(Shell::forget_key));

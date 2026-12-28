@@ -906,8 +906,8 @@ msgstr "Sprawdzanie…"
 msgid "Save key"
 msgstr "Zapisz klucz"
 
-msgid "Addons"
-msgstr "Dodatki"
+msgid "Services"
+msgstr "Serwisy"
 
 msgid "Off"
 msgstr "Wyłączony"
@@ -920,9 +920,6 @@ msgstr "Chwileczkę…"
 
 msgid "Address for players"
 msgstr "Adres dla graczy"
-
-msgid "Add mods…"
-msgstr "Dodaj mody…"
 
 msgid "Start"
 msgstr "Włącz"
@@ -966,9 +963,6 @@ msgstr "Niedostępne"
 msgid "The versions cannot be loaded. Is this computer online?"
 msgstr "Nie można pobrać listy wersji. Czy ten komputer ma internet?"
 
-msgid "The newest server pack of its makers, with Forge and all mods. No key needed."
-msgstr "Najnowsza paczka serwerowa od twórców, z Forge i wszystkimi modami. Bez klucza."
-
 msgid "Search modpacks"
 msgstr "Szukaj paczek modów"
 
@@ -990,26 +984,35 @@ msgstr "Nowy serwer Minecraft"
 msgid "Mods for {}"
 msgstr "Mody do: {}"
 
-msgid "Addons on {}"
-msgstr "Dodatki na {}"
+msgid "Services on {}"
+msgstr "Serwisy na {}"
+
+msgid "Add a service"
+msgstr "Dodaj serwis"
+
+msgid "A server for you and your friends, with Java, mods and scripts to start and stop it."
+msgstr "Serwer dla ciebie i znajomych: z Javą, modami oraz skryptami do włączania i wyłączania."
+
+msgid "Console"
+msgstr "Konsola"
+
+msgid "It is not running, so nothing was sent."
+msgstr "Serwis nie działa, więc nic nie zostało wysłane."
 
 msgid "Nothing is set up here yet"
 msgstr "Nic tu jeszcze nie ma"
 
-msgid "Inkeeper can set up a Minecraft server for you, with Java, mods and scripts to start and stop it."
-msgstr "Inkeeper może przygotować serwer Minecraft: z Javą, modami oraz skryptami do włączania i wyłączania."
+msgid "Add a service, such as a Minecraft server, and Inkeeper sets it up for you."
+msgstr "Dodaj serwis, na przykład serwer Minecraft, a Inkeeper go przygotuje."
 
 msgid "If nobody can join, open the port of the game (usually 25565) in the firewall of the server. On Oracle Cloud also in the security list of its network."
 msgstr "Jeśli nikt nie może dołączyć, otwórz port gry (zwykle 25565) w zaporze serwera. W Oracle Cloud także na liście zabezpieczeń (security list) sieci."
 
-msgid "New Minecraft server…"
-msgstr "Nowy serwer Minecraft…"
+msgid "Add service…"
+msgstr "Dodaj serwis…"
 
 msgid "Search mods"
 msgstr "Szukaj modów"
-
-msgid "What a mod needs comes with it."
-msgstr "Mody wymagane przez wybrany mod dodadzą się same."
 
 msgid "Add mod"
 msgstr "Dodaj mod"
@@ -1026,14 +1029,14 @@ msgstr "Nie ma czego dodać"
 msgid "That did not work"
 msgstr "Nie udało się"
 
-msgid "{} is set up. Start it under Addons."
-msgstr "{} jest gotowy. Włączysz go w Dodatkach."
+msgid "{} is set up. Start it under Services."
+msgstr "{} jest gotowy. Włączysz go w Serwisach."
 
 msgid "The pages with the versions cannot be reached from this computer. Needed for {}."
 msgstr "Ten komputer nie może połączyć się ze stronami z wersjami. Potrzebne do: {}."
 
-msgid "CurseForge does not accept your API key for {}. Check it in the settings under Addons."
-msgstr "CurseForge nie przyjmuje twojego klucza API ({}). Sprawdź go w ustawieniach, w zakładce Dodatki."
+msgid "CurseForge does not accept your API key for {}. Check it in the settings under Services."
+msgstr "CurseForge nie przyjmuje twojego klucza API ({}). Sprawdź go w ustawieniach, w zakładce Serwisy."
 
 msgid "There is no Java for the processor of this server: {}"
 msgstr "Nie ma Javy dla procesora tego serwera: {}"
@@ -1074,8 +1077,8 @@ msgstr "Zaktualizowano"
 msgid "Your changes were kept"
 msgstr "Twoje zmiany zostały"
 
-msgid "The connection was lost while updating {}. Nothing is lost, but look under Addons whether the server runs."
-msgstr "Połączenie zostało zerwane podczas aktualizowania: {}. Nic nie przepadło, ale sprawdź w Dodatkach, czy serwer działa."
+msgid "The connection was lost while updating {}. Nothing is lost, but look under Services whether the server runs."
+msgstr "Połączenie zostało zerwane podczas aktualizowania: {}. Nic nie przepadło, ale sprawdź w Serwisach, czy serwer działa."
 
 msgid "The version before is kept in {}"
 msgstr "Poprzednia wersja została w {}"
@@ -1107,9 +1110,6 @@ msgstr "Zmiany działają od następnego startu. Jeśli serwer przestanie się u
 msgid "Installed"
 msgstr "Zainstalowana"
 
-msgid "New"
-msgstr "Nowa"
-
 msgid "The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away."
 msgstr "Świat, dodane przez ciebie mody i zmienione przez ciebie pliki zostają bez zmian. Usunięte przez ciebie mody nie wracają."
 
@@ -1122,5 +1122,92 @@ msgstr "Na czas kopiowania twoich plików serwer się zatrzyma i rozłączy wszy
 msgid "Update"
 msgstr "Aktualizuj"
 
-msgid "Update {}"
-msgstr "Aktualizacja: {}"
+msgid "Options"
+msgstr "Opcje"
+
+msgid "Options of {}"
+msgstr "Opcje: {}"
+
+msgid "General"
+msgstr "Ogólne"
+
+msgid "Danger zone"
+msgstr "Niebezpieczne"
+
+msgid "Most players at once"
+msgstr "Maksymalna liczba graczy"
+
+msgid "Text in the list of servers"
+msgstr "Opis na liście serwerów"
+
+msgid "Difficulty"
+msgstr "Poziom trudności"
+
+msgid "Peaceful"
+msgstr "Pokojowy"
+
+msgid "Easy"
+msgstr "Łatwy"
+
+msgid "Normal"
+msgstr "Normalny"
+
+msgid "Hard"
+msgstr "Trudny"
+
+msgid "View distance (2 to 32)"
+msgstr "Zasięg widzenia (od 2 do 32)"
+
+msgid "Only players on the whitelist may join"
+msgstr "Wpuszczaj tylko graczy z białej listy"
+
+msgid "Changes work after the next start. A restart disconnects all players."
+msgstr "Zmiany działają od następnego włączenia. Ponowne uruchomienie rozłącza wszystkich graczy."
+
+msgid "Save and restart"
+msgstr "Zapisz i uruchom ponownie"
+
+msgid "Delete {}"
+msgstr "Usuń: {}"
+
+msgid "The world, the mods and all settings are deleted. There is no recycle bin to get them back from."
+msgstr "Świat, mody i wszystkie ustawienia zostaną usunięte. Nie ma kosza, z którego można je odzyskać."
+
+msgid "The server is stopped before, and all players are disconnected."
+msgstr "Serwer zostanie najpierw wyłączony, a wszyscy gracze rozłączeni."
+
+msgid "Copies of earlier versions in the folder minecraft/backups stay."
+msgstr "Kopie wcześniejszych wersji w folderze minecraft/backups zostają."
+
+msgid "Delete service…"
+msgstr "Usuń serwis…"
+
+msgid "Delete for good"
+msgstr "Usuń na zawsze"
+
+msgid "Add mod…"
+msgstr "Dodaj moda…"
+
+msgid "Find on CurseForge…"
+msgstr "Znajdź na CurseForge…"
+
+msgid "Minecraft"
+msgstr "Minecraft"
+
+msgid "The versions cannot be loaded."
+msgstr "Nie można wczytać wersji."
+
+msgid "Its makers call this version unfinished."
+msgstr "Według autorów ta wersja nie jest jeszcze ukończona."
+
+msgid "This version is older. The world may lose blocks and items that only the newer one has."
+msgstr "Ta wersja jest starsza. Ze świata mogą zniknąć bloki i przedmioty, które ma tylko nowsza."
+
+msgid "Go back to this version"
+msgstr "Wróć do tej wersji"
+
+msgid "The server pack of its makers, with Forge and all mods. Players need the same version. No key needed."
+msgstr "Paczka serwerowa od autorów, z Forge i wszystkimi modami. Gracze potrzebują tej samej wersji. Klucz nie jest potrzebny."
+
+msgid "What a mod needs comes with it. Another version of the same mod is taken out."
+msgstr "Razem z modem instaluje się to, czego potrzebuje. Inna wersja tego samego moda zostanie wyjęta."

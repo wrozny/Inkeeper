@@ -15,12 +15,20 @@ pub enum Input {
     Size(Size),
 }
 
-/// Runs a shell until it ends, by itself or because nobody gives `input` any more. Returns its exit
+/// The command for a shell that starts in this folder.
+pub fn in_folder(folder: &[u8]) -> Vec<u8> {
+    let mut command = b"cd -- ".to_vec();
+    command.extend(command::quote(folder));
+    command.extend(b"; exec \"${SHELL:-/bin/sh}\" -l");
+    command
+}
+
+/// Runs a shell, or the command instead, until it ends, by itself or because nobody gives `input` any more. Returns its exit
 /// status, if there is one.
 pub async fn run(
     connection: &Connection,
     size: Size,
-    folder: Option<&[u8]>,
+    command: Option<&[u8]>,
     mut input: UnboundedReceiver<Input>,
     output: impl Fn(&[u8]),
 ) -> Result<Option<u32>, russh::Error> {
@@ -36,14 +44,9 @@ pub async fn run(
             &[],
         )
         .await?;
-    match folder {
+    match command {
         None => channel.request_shell(true).await?,
-        Some(folder) => {
-            let mut command = b"cd -- ".to_vec();
-            command.extend(crate::command::quote(folder));
-            command.extend(b"; exec \"${SHELL:-/bin/sh}\" -l");
-            channel.exec(true, command).await?;
-        }
+        Some(command) => channel.exec(true, command).await?,
     }
     let mut status = None;
     let mut ended = false;

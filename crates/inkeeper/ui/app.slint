@@ -348,6 +348,10 @@ export component App inherits Window {
             root.settings-tab = 3;
             settings.show();
         }
+        open-console => {
+            self.close();
+            root.show-terminal();
+        }
     }
 
     server := ServerDialog {

@@ -87,18 +87,25 @@ export struct ArchiveInfo { name: string, busy: bool, problem: ArchiveProblem, d
 // A program the server lacks, and the file it is needed for, to pack or to unpack it.
 export struct InstallInfo { tool: string, name: string, packs: bool, sets-up: bool, asks-password: bool, wrong: bool }
 
-// Something an addon has set up on the server. The detail says what it is, the address where it can be
+// A service on the server. The detail says what it is, the address where it can be
 // reached. The actions call it by its folder.
 export enum SetupState { off, starting, on, busy }
 // The pack is the modpack with its version, and newer the name of a newer version, if there is one.
 export struct SetupRow {
     folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
+    has-versions: bool,
     pack: string, newer: string,
 }
+// What can be set for one. The memory is its place in `State.options-memory`, -1 when it is unknown.
+export struct SetupOptions {
+    memory: int, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
+}
+export enum OptionsState { loading, ready, saving, saved }
 // A file in the folder of the mods, or one that was taken out and can be put back.
 export struct ModRow { file: string, removed: bool }
 // The kind is its place in the list of the dialog, the memory in the list of `State`.
-export struct SetupDraft { kind: int, name: string, game: string, memory: int, project: int }
+export struct SetupDraft { kind: int, name: string, game: string, memory: int, project: int, version: int }
+export struct VersionRow { name: string, finished: bool }
 // A modpack or a mod of CurseForge.
 export struct ProjectRow { id: int, name: string, summary: string }
 // Why there is no list from the internet, or why a key was not taken.
@@ -184,6 +191,11 @@ export global State {
     // Until the server has answered for the first time.
     in property <bool> setups-busy;
     in property <string> setups-problem;
+    in property <SetupOptions> options;
+    in property <[string]> options-memory;
+    in property <OptionsState> options-state;
+    // Why they cannot be read or saved.
+    in property <string> options-problem;
     // Those of one setup, and why they cannot be shown.
     in property <[ModRow]> mods;
     in property <bool> mods-busy;
@@ -192,6 +204,14 @@ export global State {
     in property <[string]> games;
     in property <bool> games-busy;
     in property <WebProblem> games-problem;
+    // Those of a modpack or a mod, the newest first, once more with only their names, and which one is
+    // chosen. The installed one is -1 when it is not among them.
+    in property <[VersionRow]> versions;
+    in property <[string]> version-names;
+    in property <bool> versions-busy;
+    in property <WebProblem> versions-problem;
+    in-out property <int> version;
+    in property <int> version-installed;
     in property <[ProjectRow]> projects;
     in property <bool> projects-busy;
     in property <WebProblem> projects-problem;
@@ -301,8 +321,22 @@ export global Actions {
     callback look-at-setups();
     // Starts it, or stops it.
     callback switch-setup(string, bool);
-    // Brings its modpack to the newest version.
-    callback update-setup(string);
+    // Shows what it says in a terminal, and sends it what is typed there. The text answers when it does
+    // not run any more.
+    callback open-console(string, string);
+    // Stops it and deletes it with everything in it.
+    callback delete-setup(string);
+    // Fills `State.options`.
+    callback look-at-options(string);
+    // The last one says whether it starts again at once.
+    callback save-options(string, SetupOptions, bool);
+    // Asks for files of this computer and copies them to the mods.
+    callback pick-mods(string);
+    // Brings its modpack to one of `State.versions`.
+    callback update-setup(string, int);
+    // Fills `State.versions`: of a project of CurseForge, of the modpack in a folder, or without both of
+    // TerraFirmaGreg. With both only what fits to the folder.
+    callback find-versions(int, string);
     // Fills `State.mods` for a setup.
     callback look-at-mods(string);
     // Leaves only those with this text in their name.
@@ -316,7 +350,7 @@ export global Actions {
     // The place of the memory that suits a kind on this server.
     callback memory-for(int) -> int;
     callback create-setup(SetupDraft);
-    callback add-mod(string, int, string);
+    callback add-mod(string, int, int, string);
     callback save-key(string);
     callback forget-key();
 

@@ -1,22 +1,26 @@
-//! Addons: what they have set up on the server, and the key for CurseForge.
+//! Services on the server, and the key for CurseForge.
 
 use super::Shell;
 use crate::{
-    ModRow, ProjectRow, SetupDraft, SetupRow, SetupState, ToastKind, WebProblem, work::Job,
+    ModRow, OptionsState, ProjectRow, SetupDraft, SetupOptions, SetupRow, SetupState, ToastKind,
+    VersionRow, WebProblem, work::Job,
 };
 use inkeeper_core::{
     secrets,
     setups::{
         curseforge::{self, Class, Project},
-        minecraft::{self, From, Host, Minecraft, Mod, Order, State as Running},
+        minecraft::{self, About, From, Host, Minecraft, Mod, Order, State as Running},
+        options::{self, Options},
         update,
-        versions::{self, Kind},
+        versions::{self, Kind, Version},
     },
+    upload::Taken,
     web,
 };
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -50,16 +54,23 @@ struct Newer {
 pub struct Setups {
     host: Host,
     looking: bool,
-    /// The folder that is being started or stopped.
-    switching: Option<String>,
+    /// The folders of those that are being started, stopped or deleted.
+    switching: HashSet<String>,
     /// By folder.
     newer: HashMap<String, Newer>,
     /// Those of the setup that is on the screen, and what the user looks for among them.
     mods: Vec<Mod>,
+    mods_of: String,
     wanted: String,
+    /// The sizes that the options offer, in megabytes.
+    sizes: Vec<u32>,
     /// Tell the answer to the last question from those to earlier ones.
     games: u32,
     search: u32,
+    options: u32,
+    question: u32,
+    /// Those that are offered at the moment.
+    versions: Vec<Version>,
 }
 
 fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
@@ -162,6 +173,8 @@ impl Shell {
         self.setups = Setups {
             games: self.setups.games,
             search: self.setups.search,
+            options: self.setups.options + 1,
+            question: self.setups.question + 1,
             ..Default::default()
         };
         self.state(|state| state.set_setups_problem("".into()));
@@ -196,9 +209,7 @@ impl Shell {
                     .unwrap_or_default()
                     .into(),
                 pack: (&about.pack).into(),
-                state: if setups.switching.as_ref() == Some(&one.folder)
-                    || self.work.updates(&one.folder)
-                {
+                state: if setups.switching.contains(&one.folder) || self.work.updates(&one.folder) {
                     SetupState::Busy
                 } else {
                     match one.state {
@@ -208,6 +219,7 @@ impl Shell {
                     }
                 },
                 takes_mods: takes_mods(about.kind),
+                has_versions: update::has_versions(about),
             }
         };
         let rows: Vec<_> = setups.host.servers.iter().map(row).collect();
@@ -259,13 +271,22 @@ impl Shell {
         place.unwrap_or(0) as i32
     }
 
-    fn setup(&self, folder: &str) -> Option<&Minecraft> {
+    pub(super) fn setup(&self, folder: &str) -> Option<&Minecraft> {
         let mut all = self.setups.host.servers.iter();
         all.find(|one| one.folder == folder)
     }
 
+    /// Known at once, not only after the next look.
+    pub(super) fn setup_changed(&mut self, folder: &str, about: About) {
+        let mut all = self.setups.host.servers.iter_mut();
+        if let Some(one) = all.find(|one| one.folder == folder) {
+            one.about = about;
+        }
+        self.show_setups();
+    }
+
     pub fn switch_setup(&mut self, folder: &str, on: bool) {
-        if self.setup(folder).is_some() && self.setups.switching.is_none() {
+        if self.setup(folder).is_some() && !self.setups.switching.contains(folder) {
             let steps = if on { &[true][..] } else { &[false] };
             self.switch_steps(folder.to_owned(), steps);
         }
@@ -280,16 +301,19 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        self.setups.switching = Some(folder.clone());
+        self.setups.switching.insert(folder.clone());
         self.show_setups();
         let switch = async move {
+            let mut result = Ok(());
             for on in steps {
-                minecraft::switch(&connection, &folder, *on).await?;
+                if result.is_ok() {
+                    result = minecraft::switch(&connection, &folder, *on).await;
+                }
             }
-            Ok(())
+            (folder, result)
         };
-        self.link.ask(switch, |shell, result| {
-            shell.setups.switching = None;
+        self.link.ask(switch, |shell, (folder, result)| {
+            shell.setups.switching.remove(&folder);
             if let Err(failure) = result {
                 shell.toasts.show(ToastKind::SwitchFailed, reason(failure));
             }
@@ -298,24 +322,186 @@ impl Shell {
         });
     }
 
-    pub fn update_setup(&mut self, folder: &str) {
+    pub fn update_setup(&mut self, folder: &str, version: i32) {
+        let version = self.version(version);
         if let Some(to) = self.setup(folder).cloned()
             && !self.work.updates(folder)
         {
             self.start(Job::Update {
                 to: to.into(),
+                version,
                 key: secrets::load(secrets::CURSEFORGE),
             });
             self.show_setups();
         }
     }
 
+    /// Deletes it with everything in it, after the user has confirmed that.
+    pub fn delete_setup(&mut self, folder: &str) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if self.work.updates(folder) || !self.setups.switching.insert(folder.to_owned()) {
+            return;
+        }
+        // It works in the folder that is about to go.
+        self.close_console(folder);
+        self.show_setups();
+        let folder = folder.to_owned();
+        let delete = async move {
+            let result = minecraft::delete(&connection, &folder).await;
+            (folder, result)
+        };
+        self.link.ask(delete, |shell, (folder, result)| {
+            shell.setups.switching.remove(&folder);
+            match result {
+                Ok(()) => {
+                    let servers = &mut shell.setups.host.servers;
+                    servers.retain(|one| one.folder != folder);
+                    shell.text_is_gone(folder.as_bytes());
+                }
+                Err(failure) => shell.toasts.show(ToastKind::SwitchFailed, reason(failure)),
+            }
+            shell.refresh_files();
+            shell.look_at_setups();
+            shell.show_setups();
+        });
+    }
+
+    // Its options
+
+    pub fn look_at_options(&mut self, folder: &str) {
+        self.setups.options += 1;
+        let number = self.setups.options;
+        self.state(|state| {
+            state.set_options_state(OptionsState::Loading);
+            state.set_options_problem("".into());
+        });
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let folder = folder.to_owned();
+        let read = async move { options::read(&connection, &folder).await };
+        self.link.ask(read, move |shell, found| {
+            if shell.setups.options != number {
+                return;
+            }
+            match found {
+                Ok(found) => shell.show_options(&found),
+                Err(failure) => shell.state(|state| {
+                    state.set_options_problem(reason(failure).into());
+                }),
+            }
+        });
+    }
+
+    fn show_options(&mut self, found: &Options) {
+        let mut sizes: Vec<u32> = self
+            .memory_choices()
+            .iter()
+            .map(|size| size * 1024)
+            .collect();
+        if let Some(memory) = found.memory
+            && !sizes.contains(&memory)
+        {
+            sizes.push(memory);
+            sizes.sort_unstable();
+        }
+        let shown = |size: &u32| match size % 1024 {
+            0 => format!("{} GB", size / 1024).into(),
+            _ => format!("{size} MB").into(),
+        };
+        let place = sizes.iter().position(|size| Some(*size) == found.memory);
+        let row = SetupOptions {
+            memory: place.map_or(-1, |place| place as i32),
+            players: found.players.to_string().into(),
+            message: (&found.message).into(),
+            difficulty: found.difficulty as i32,
+            distance: found.distance.to_string().into(),
+            whitelist: found.whitelist,
+        };
+        self.state(|state| {
+            state.set_options_memory(list(sizes.iter().map(shown).collect()));
+            state.set_options(row);
+            state.set_options_state(OptionsState::Ready);
+        });
+        self.setups.sizes = sizes;
+    }
+
+    /// Saves them, and starts the server again if it should follow them at once.
+    pub fn save_options(&mut self, folder: &str, row: &SetupOptions, restart: bool) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let (Ok(players), Ok(distance)) = (row.players.parse(), row.distance.parse()) else {
+            return;
+        };
+        let new = Options {
+            memory: self.setups.sizes.get(row.memory as usize).copied(),
+            players,
+            message: (&row.message).into(),
+            difficulty: row.difficulty as usize,
+            distance,
+            whitelist: row.whitelist,
+        };
+        self.setups.options += 1;
+        let number = self.setups.options;
+        self.state(|state| {
+            state.set_options_state(OptionsState::Saving);
+            state.set_options_problem("".into());
+        });
+        let folder = folder.to_owned();
+        let save = async move {
+            let result = options::write(&connection, &folder, &new).await;
+            (folder, result)
+        };
+        self.link.ask(save, move |shell, (folder, result)| {
+            let is_shown = shell.setups.options == number;
+            match result {
+                Ok(()) => {
+                    if is_shown {
+                        shell.state(|state| state.set_options_state(OptionsState::Saved));
+                    }
+                    if restart {
+                        shell.restart_setup(folder);
+                    }
+                }
+                Err(failure) if is_shown => shell.state(|state| {
+                    state.set_options_state(OptionsState::Ready);
+                    state.set_options_problem(reason(failure).into());
+                }),
+                Err(failure) => shell.toasts.show(ToastKind::SwitchFailed, reason(failure)),
+            }
+        });
+    }
+
     // Its mods
+
+    /// Lets the user choose mods on this computer. One with the same name is replaced, because that is
+    /// how somebody tries a mod they are working on.
+    pub fn pick_mods(&mut self, folder: &str) {
+        let folder = format!("{folder}/mods").into_bytes();
+        let dialog = rfd::FileDialog::new().add_filter("*.jar", &["jar"]);
+        self.pick(dialog, false, move |shell, mut picked: Vec<PathBuf>| {
+            let is_mod = |end: &std::ffi::OsStr| end.eq_ignore_ascii_case("jar");
+            picked.retain(|path| path.extension().is_some_and(is_mod));
+            shell.upload_into(&folder, picked, Taken::Replace);
+        });
+    }
+
+    /// Something has come into this folder.
+    pub(super) fn uploaded_to(&mut self, folder: &[u8]) {
+        let of = self.setups.mods_of.clone();
+        if !of.is_empty() && folder == format!("{of}/mods").as_bytes() {
+            self.read_mods(of);
+        }
+    }
 
     /// Shows what is in the folder of the mods. An empty folder forgets them.
     pub fn look_at_mods(&mut self, folder: &str) {
         self.setups.mods.clear();
         self.setups.wanted.clear();
+        folder.clone_into(&mut self.setups.mods_of);
         self.state(|state| {
             state.set_mods_busy(!folder.is_empty());
             state.set_mods_problem("".into());
@@ -424,6 +610,69 @@ impl Shell {
             });
     }
 
+    fn version(&self, place: i32) -> Option<String> {
+        let version = self.setups.versions.get(usize::try_from(place).ok()?)?;
+        Some(version.id.clone())
+    }
+
+    /// The versions of a project of CurseForge, of the modpack in this folder or, without either, of
+    /// TerraFirmaGreg. With both they are those of a mod that fit to what is in the folder.
+    pub fn find_versions(&mut self, project: u32, folder: &str) {
+        self.setups.question += 1;
+        let number = self.setups.question;
+        self.setups.versions.clear();
+        self.state(|state| {
+            state.set_versions(ModelRc::default());
+            state.set_versions_busy(true);
+            state.set_versions_problem(WebProblem::None);
+            state.set_version(0);
+            state.set_version_installed(-1);
+        });
+        let about = self.setup(folder).map(|one| one.about.clone());
+        let key = secrets::load(secrets::CURSEFORGE);
+        let find = async move {
+            let key = key.as_deref();
+            let needed = || key.ok_or(web::Failure::Refused);
+            match (project, about) {
+                (0, Some(about)) => update::versions(&about, key).await,
+                (0, None) => Ok((versions::versions_of_greg().await?, None)),
+                (id, about) => {
+                    let game = about.as_ref().map(|about| about.game.as_str());
+                    let kind = about.as_ref().map(|about| about.kind);
+                    let all = curseforge::versions(needed()?, id, game, kind).await?;
+                    Ok((all, None))
+                }
+            }
+        };
+        self.link.ask_anyway(find, move |shell, found| {
+            if shell.setups.question != number {
+                return;
+            }
+            let (all, installed) = match found {
+                Ok(found) => found,
+                Err(failure) => {
+                    return shell.state(|state| {
+                        state.set_versions_busy(false);
+                        state.set_versions_problem(problem(&failure));
+                    });
+                }
+            };
+            let row = |one: &Version| VersionRow {
+                name: (&one.name).into(),
+                finished: one.finished,
+            };
+            let names = all.iter().map(|one| (&one.name).into()).collect();
+            shell.state(|state| {
+                state.set_versions_busy(false);
+                state.set_version(versions::best(&all) as i32);
+                state.set_version_installed(installed.map_or(-1, |place| place as i32));
+                state.set_version_names(list(names));
+                state.set_versions(list(all.iter().map(row).collect()));
+            });
+            shell.setups.versions = all;
+        });
+    }
+
     /// Modpacks, or mods for the setup in this folder.
     pub fn search_projects(&mut self, text: &str, folder: &str) {
         self.setups.search += 1;
@@ -476,9 +725,12 @@ impl Shell {
                 kind,
                 game: draft.game.into(),
             },
-            (None, 0) => From::TerraFirmaGreg,
+            (None, 0) => From::TerraFirmaGreg {
+                version: self.version(draft.version),
+            },
             (None, _) => From::Pack {
                 project: draft.project as u32,
+                file: self.version(draft.version).and_then(|id| id.parse().ok()),
             },
         };
         let choices = self.memory_choices();
@@ -493,12 +745,14 @@ impl Shell {
         });
     }
 
-    pub fn add_mod(&mut self, folder: &str, project: u32, name: String) {
+    pub fn add_mod(&mut self, folder: &str, project: u32, version: i32, name: String) {
+        let file = self.version(version).and_then(|id| id.parse().ok());
         let to = self.setup(folder).cloned();
         if let (Some(to), Some(key)) = (to, secrets::load(secrets::CURSEFORGE)) {
             self.start(Job::AddMod {
                 to: to.into(),
                 project,
+                file,
                 name,
                 key,
             });

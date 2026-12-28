@@ -1,29 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox, Field, Labeled, Prose } from "controls.slint";
+import { Tab, Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox, Field, Labeled, Prose } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { State, Actions, WebProblem } from "state.slint";
-
-component Tab inherits Pressable {
-    in property <image> icon;
-    height: Theme.control;
-    accessible-role: tab;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 8px;
-        VerticalLayout {
-            alignment: center;
-            Icon { source: root.icon; }
-        }
-        Label {
-            horizontal-stretch: 1;
-            text: root.label;
-            overflow: elide;
-        }
-    }
-}
 
 // One setting: its name on the left, its control on the right.
 component Setting inherits HorizontalLayout {
@@ -203,7 +183,7 @@ component Agents inherits Rectangle {
     }
 }
 
-component Addons inherits VerticalLayout {
+component Services inherits VerticalLayout {
     property <string> page: "console.curseforge.com";
     alignment: start;
     spacing: 12px;
@@ -297,7 +277,7 @@ export component SettingsDialog inherits Dialog {
                 clicked => { root.tab = 2; }
             }
             Tab {
-                label: @tr("Addons");
+                label: @tr("Services");
                 icon: @image-url("icons/addon.svg");
                 selected: root.tab == 3;
                 clicked => { root.tab = 3; }
@@ -310,6 +290,6 @@ export component SettingsDialog inherits Dialog {
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
         if root.tab == 1: Files { horizontal-stretch: 1; }
         if root.tab == 2: Agents { horizontal-stretch: 1; }
-        if root.tab == 3: Addons { horizontal-stretch: 1; }
+        if root.tab == 3: Services { horizontal-stretch: 1; }
     }
 }

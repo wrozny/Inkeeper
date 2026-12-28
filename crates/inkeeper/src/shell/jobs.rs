@@ -98,6 +98,10 @@ impl Shell {
         let Some((folder, _)) = self.tree.file(id) else {
             return;
         };
+        self.upload_into(&folder, from, taken);
+    }
+
+    pub(super) fn upload_into(&mut self, folder: &[u8], from: Vec<PathBuf>, taken: Taken) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -105,7 +109,7 @@ impl Shell {
         for (place, from) in from.into_iter().enumerate() {
             self.work.add(Job::Upload {
                 from,
-                folder: folder.clone(),
+                folder: folder.to_vec(),
                 number: now + place as u64,
                 taken,
             });
@@ -115,16 +119,27 @@ impl Shell {
 
     /// Lets the user choose what to upload, for those who do not drag it here.
     pub fn pick_uploads(&mut self, id: u32, folders: bool) {
+        self.pick(rfd::FileDialog::new(), folders, move |shell, picked| {
+            shell.bring(id, picked, false);
+        });
+    }
+
+    /// Opens a dialog of Windows for several files, or folders.
+    pub(super) fn pick(
+        &mut self,
+        dialog: rfd::FileDialog,
+        folders: bool,
+        then: impl FnOnce(&mut Self, Vec<PathBuf>) + Send + 'static,
+    ) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         // The dialog of Windows cannot be driven by a test.
         #[cfg(feature = "test-driver")]
         if let Some(picks) = std::env::var_os("INKEEPER_PICKS").filter(|picks| !picks.is_empty()) {
-            return self.bring(id, std::env::split_paths(&picks).collect(), false);
+            return then(self, std::env::split_paths(&picks).collect());
         }
-        let dialog = rfd::FileDialog::new()
-            .set_parent(&slint::ComponentHandle::window(&app).window_handle());
+        let dialog = dialog.set_parent(&slint::ComponentHandle::window(&app).window_handle());
         // The dialog runs its own message loop, so it gets its own thread.
         std::thread::spawn(move || {
             let picked = if folders {
@@ -133,9 +148,8 @@ impl Shell {
                 dialog.pick_files()
             };
             if let Some(picked) = picked {
-                let _ = slint::invoke_from_event_loop(move || {
-                    with_shell(|shell| shell.bring(id, picked, false))
-                });
+                let _ =
+                    slint::invoke_from_event_loop(move || with_shell(|shell| then(shell, picked)));
             }
         });
     }
@@ -249,6 +263,10 @@ impl Shell {
             outcome => outcome,
         };
         let path = readable(&job.path());
+        let uploaded = match &job {
+            Job::Upload { folder, .. } => Some(folder.clone()),
+            _ => None,
+        };
         let sets_up = matches!(
             outcome,
             Outcome::SetUp(_) | Outcome::Updated(_) | Outcome::ModAdded(_)
@@ -292,6 +310,9 @@ impl Shell {
             Outcome::ModAdded(Ok(files)) if files.is_empty() => Some((ToastKind::ModThere, path)),
             Outcome::ModAdded(Ok(files)) => Some((ToastKind::ModsAdded, files.join("\n"))),
             Outcome::Updated(Ok(updated)) => {
+                if let Job::Update { to, .. } = &job {
+                    self.setup_changed(&to.folder, updated.about);
+                }
                 if let Some(reason) = updated.failed_start {
                     self.toasts.show(ToastKind::SwitchFailed, reason);
                 }
@@ -331,6 +352,9 @@ impl Shell {
             } else {
                 self.toasts.add(row);
             }
+        }
+        if let Some(folder) = uploaded {
+            self.uploaded_to(&folder);
         }
         if sets_up {
             self.look_at_setups();

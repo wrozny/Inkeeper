@@ -291,3 +291,24 @@ export component Labeled inherits VerticalLayout {
         wrap: word-wrap;
     }
 }
+
+// One of several pages, in a list on the left.
+export component Tab inherits Pressable {
+    in property <image> icon;
+    height: Theme.control;
+    accessible-role: tab;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; }
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: root.label;
+            overflow: elide;
+        }
+    }
+}

@@ -1,19 +1,21 @@
-// Addons: what they have set up on the server, a new one, and mods for one.
+// Services: those on the server, a new one, and mods for one.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CheckBox, Field, Heading, Icon, Label, Labeled, Muted, Pressable, Prose, TextButton } from "controls.slint";
+import { CheckBox, Field, Heading, Icon, IconButton, Label, Labeled, Muted, Pressable, Prose, Tab, TextButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { SetupStep } from "files.slint";
-import { State, Actions, ModRow, ProjectRow, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
+import { State, Actions, ModRow, OptionsState, ProjectRow, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
 
-enum Page { overview, new, mods, add, update }
+enum Page { overview, types, new, mods, add, options }
 
 component Setup inherits Rectangle {
     in property <SetupRow> setup;
     callback mods();
     callback update();
+    callback console();
+    callback options();
     property <bool> off: root.setup.state == SetupState.off;
     property <string> state: root.setup.state == SetupState.on ? @tr("Running")
         : root.setup.state == SetupState.starting ? @tr("Starting…")
@@ -69,12 +71,29 @@ component Setup inherits Rectangle {
                 clicked => { root.update(); }
             }
         }
+        if root.setup.state == SetupState.on || root.setup.state == SetupState.starting: VerticalLayout {
+            alignment: center;
+            TextButton {
+                label: @tr("Console");
+                accessible-description: root.setup.name;
+                clicked => { root.console(); }
+            }
+        }
         if root.setup.takes-mods && root.setup.state != SetupState.busy: VerticalLayout {
             alignment: center;
             TextButton {
                 label: @tr("Mods…");
                 accessible-description: root.setup.name;
                 clicked => { root.mods(); }
+            }
+        }
+        if root.setup.state != SetupState.busy: VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Options");
+                accessible-description: root.setup.name;
+                icon: @image-url("icons/settings.svg");
+                clicked => { root.options(); }
             }
         }
         VerticalLayout {
@@ -233,11 +252,21 @@ component Mods inherits VerticalLayout {
     vertical-stretch: 1;
     spacing: 14px;
     init => { Actions.look-at-mods(root.setup.folder); }
-    text := Field {
-        label: @tr("Search installed mods");
-        placeholder: @tr("Search installed mods");
-        property <string> typed: self.text;
-        changed typed => { Actions.find-mods(self.text); }
+    HorizontalLayout {
+        spacing: 8px;
+        text := Field {
+            horizontal-stretch: 1;
+            label: @tr("Search installed mods");
+            placeholder: @tr("Search installed mods");
+            property <string> typed: self.text;
+            changed typed => { Actions.find-mods(self.text); }
+        }
+        TextButton {
+            label: @tr("Add mod…");
+            icon: @image-url("icons/plus.svg");
+            main: true;
+            clicked => { Actions.pick-mods(root.setup.folder); }
+        }
     }
     Rectangle {
         vertical-stretch: 1;
@@ -272,7 +301,8 @@ component Mods inherits VerticalLayout {
         spacing: 8px;
         Muted {
             horizontal-stretch: 1;
-            text: @tr("Changes work after the next start. If the server does not start any more, another mod needs what was removed.");
+            text: State.work.kind == WorkKind.upload && State.work.name != "" ? @tr("Adding {}", State.work.name)
+                : @tr("Changes work after the next start. If the server does not start any more, another mod needs what was removed.");
             wrap: word-wrap;
         }
         VerticalLayout {
@@ -285,32 +315,68 @@ component Mods inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             TextButton {
-                label: @tr("Add mods…");
-                main: true;
+                label: @tr("Find on CurseForge…");
                 clicked => { root.add(); }
             }
         }
     }
 }
 
-// What an update does, before it begins.
-component Update inherits VerticalLayout {
+// Which version of a modpack or a mod.
+component VersionChoice inherits VerticalLayout {
+    in property <int> project;
+    in property <string> folder;
+    out property <bool> ready: State.versions.length > 0;
+    spacing: 5px;
+    Labeled {
+        label: @tr("Version");
+        Select {
+            label: @tr("Version");
+            options: root.ready ? State.version-names : [State.versions-busy ? @tr("Loading…") : @tr("Not available")];
+            enabled: root.ready;
+            current: root.ready ? State.version : 0;
+            chosen(i) => { State.version = i; }
+        }
+    }
+    if State.versions-problem != WebProblem.none: HorizontalLayout {
+        spacing: 8px;
+        Muted {
+            horizontal-stretch: 1;
+            text: @tr("The versions cannot be loaded.");
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        TextButton {
+            label: @tr("Try again");
+            clicked => { Actions.find-versions(root.project, root.folder); }
+        }
+    }
+    if root.ready && !State.versions[State.version].finished: Muted {
+        text: @tr("Its makers call this version unfinished.");
+        wrap: word-wrap;
+    }
+}
+
+// Another version of the modpack, and what happens then.
+component Versions inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
-    callback begun();
-    vertical-stretch: 1;
-    spacing: 14px;
-    HorizontalLayout {
-        spacing: 24px;
-        alignment: start;
-        Labeled {
-            label: @tr("Installed");
-            Label { text: root.setup.pack; }
+    property <bool> older: State.version-installed >= 0 && State.version > State.version-installed;
+    property <bool> same: State.version == State.version-installed;
+    spacing: 12px;
+    init => { Actions.find-versions(0, root.setup.folder); }
+    Labeled {
+        label: @tr("Installed");
+        Label {
+            text: root.setup.pack;
+            overflow: elide;
         }
-        Labeled {
-            label: @tr("New");
-            Heading { text: root.setup.newer; }
-        }
+    }
+    choice := VersionChoice { folder: root.setup.folder; }
+    if root.older: Label {
+        text: @tr("This version is older. The world may lose blocks and items that only the newer one has.");
+        color: Theme.error;
+        wrap: word-wrap;
     }
     Label {
         text: @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.");
@@ -333,12 +399,321 @@ component Update inherits VerticalLayout {
             clicked => { root.back(); }
         }
         TextButton {
-            label: @tr("Update");
+            label: root.older ? @tr("Go back to this version") : @tr("Update");
             main: true;
+            enabled: choice.ready && !root.same;
             clicked => {
-                Actions.update-setup(root.setup.folder);
-                root.begun();
+                Actions.update-setup(root.setup.folder, State.version);
+                root.back();
             }
+        }
+    }
+}
+
+component Type inherits Pressable {
+    in property <string> detail;
+    height: 60px;
+    accessible-description: root.detail;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Heading {
+                text: root.label;
+                accessible-role: none;
+            }
+            Muted {
+                text: root.detail;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { source: @image-url("icons/chevron-right.svg"); }
+        }
+    }
+}
+
+component General inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    property <length> half: (root.width - 12px) / 2;
+    property <int> memory: State.options.memory;
+    property <int> difficulty: State.options.difficulty;
+    property <bool> off: root.setup.state == SetupState.off;
+    property <bool> players-right: root.is-between(players.text, 1, 100000);
+    property <bool> distance-right: root.is-between(distance.text, 2, 32);
+    property <bool> can-save: root.players-right && root.distance-right && State.options-state == OptionsState.ready;
+    pure function is-between(text: string, least: int, most: int) -> bool {
+        text.is-float() && text.to-float() == floor(text.to-float()) && text.to-float() >= least && text.to-float() <= most
+    }
+    function save(restart: bool) {
+        Actions.save-options(root.setup.folder, {
+            memory: root.memory,
+            players: round(players.text.to-float()),
+            message: message.text,
+            difficulty: root.difficulty,
+            distance: round(distance.text.to-float()),
+            whitelist: whitelist.checked,
+        }, restart);
+    }
+    spacing: 14px;
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 12px;
+        if State.options.memory >= 0: Labeled {
+            width: root.half;
+            label: @tr("Memory");
+            Select {
+                label: @tr("Memory");
+                options: State.options-memory;
+                current: root.memory;
+                chosen(i) => { root.memory = i; }
+            }
+        }
+        Labeled {
+            width: root.half;
+            label: @tr("Most players at once");
+            players := Field {
+                label: @tr("Most players at once");
+                text: State.options.players;
+                invalid: !root.players-right;
+            }
+        }
+    }
+    Labeled {
+        vertical-stretch: 0;
+        label: @tr("Text in the list of servers");
+        message := Field {
+            label: @tr("Text in the list of servers");
+            text: State.options.message;
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 12px;
+        Labeled {
+            width: root.half;
+            label: @tr("Difficulty");
+            Select {
+                label: @tr("Difficulty");
+                options: [@tr("Peaceful"), @tr("Easy"), @tr("Normal"), @tr("Hard")];
+                current: root.difficulty;
+                chosen(i) => { root.difficulty = i; }
+            }
+        }
+        Labeled {
+            width: root.half;
+            label: @tr("View distance (2 to 32)");
+            distance := Field {
+                label: @tr("View distance (2 to 32)");
+                text: State.options.distance;
+                invalid: !root.distance-right;
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        padding-left: -6px;
+        whitelist := CheckBox {
+            label: @tr("Only players on the whitelist may join");
+            checked: State.options.whitelist;
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+    Muted {
+        text: State.options-problem != "" ? State.options-problem
+            : root.off ? "" : @tr("Changes work after the next start. A restart disconnects all players.");
+        color: State.options-problem != "" ? Theme.error : Theme.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+        TextButton {
+            label: @tr("Save");
+            main: root.off;
+            enabled: root.can-save;
+            clicked => { root.save(false); }
+        }
+        if !root.off: TextButton {
+            label: @tr("Save and restart");
+            main: true;
+            enabled: root.can-save;
+            clicked => { root.save(true); }
+        }
+    }
+}
+
+component Danger inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    property <bool> asks;
+    spacing: 12px;
+    Heading {
+        text: @tr("Delete {}", root.setup.name);
+        overflow: elide;
+    }
+    Label {
+        text: @tr("The world, the mods and all settings are deleted. There is no recycle bin to get them back from.");
+        wrap: word-wrap;
+    }
+    if root.setup.state != SetupState.off: Label {
+        text: @tr("The server is stopped before, and all players are disconnected.");
+        wrap: word-wrap;
+    }
+    Muted {
+        text: @tr("Copies of earlier versions in the folder minecraft/backups stay.");
+        wrap: word-wrap;
+    }
+    if !root.asks: HorizontalLayout {
+        alignment: start;
+        TextButton {
+            label: @tr("Delete service…");
+            danger: true;
+            clicked => { root.asks = true; }
+        }
+    }
+    if root.asks: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.asks = false; }
+        }
+        TextButton {
+            label: @tr("Delete for good");
+            main: true;
+            danger: true;
+            clicked => {
+                Actions.delete-setup(root.setup.folder);
+                root.back();
+            }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        alignment: end;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+    }
+}
+
+// The options of one service. What cannot be undone has a tab of its own.
+component Options inherits HorizontalLayout {
+    in property <SetupRow> setup;
+    in property <int> first-tab;
+    callback back();
+    property <int> tab: root.first-tab;
+    vertical-stretch: 1;
+    spacing: 20px;
+    init => { Actions.look-at-options(root.setup.folder); }
+    property <OptionsState> state: State.options-state;
+    changed state => {
+        if root.state == OptionsState.saved {
+            root.back();
+        }
+    }
+    VerticalLayout {
+        width: 160px;
+        alignment: start;
+        spacing: 2px;
+        Tab {
+            label: @tr("General");
+            icon: @image-url("icons/settings.svg");
+            selected: root.tab == 0;
+            clicked => { root.tab = 0; }
+        }
+        if root.setup.has-versions: Tab {
+            label: @tr("Version");
+            icon: @image-url("icons/archive.svg");
+            selected: root.tab == 2;
+            clicked => { root.tab = 2; }
+        }
+        Tab {
+            label: @tr("Danger zone");
+            icon: @image-url("icons/attention.svg");
+            selected: root.tab == 1;
+            clicked => { root.tab = 1; }
+        }
+    }
+    Rectangle {
+        width: 1px;
+        background: Theme.border;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        // It stays while the other tab is shown, so that nothing typed is lost.
+        if State.options-state != OptionsState.loading: General {
+            visible: root.tab == 0;
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
+        if root.tab == 0 && State.options-state == OptionsState.loading: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 14px;
+            Label {
+                text: State.options-problem != "" ? State.options-problem : @tr("Loading…");
+                color: State.options-problem != "" ? Theme.error : Theme.muted;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                TextButton {
+                    label: @tr("Back");
+                    clicked => { root.back(); }
+                }
+            }
+        }
+        if root.tab == 2: Versions {
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
+        if root.tab == 1: Danger {
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
+    }
+}
+
+// What can be set up. The choice leads on at once.
+component Types inherits VerticalLayout {
+    callback back();
+    callback minecraft();
+    vertical-stretch: 1;
+    spacing: 14px;
+    Type {
+        label: @tr("Minecraft");
+        detail: @tr("A server for you and your friends, with Java, mods and scripts to start and stop it.");
+        clicked => { root.minecraft(); }
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        alignment: end;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
         }
     }
 }
@@ -360,12 +735,22 @@ component New inherits VerticalLayout {
     property <string> suggestion: root.is-pack ? (root.pack.name != "" ? root.pack.name : "Minecraft")
         : root.kind == 0 ? "TerraFirmaGreg" : "Minecraft";
     property <bool> complete: terms.checked && (!root.is-pack || root.pack.id != 0)
-        && (!root.is-plain || State.games.length > 0);
+        && (root.is-plain ? State.games.length > 0 : State.versions.length > 0);
     function choose(kind: int) {
         root.kind = kind;
         root.game = 0;
         root.memory = Actions.memory-for(kind);
         Actions.find-games(kind);
+        root.pack = { };
+        if kind == 0 {
+            Actions.find-versions(0, "");
+        }
+    }
+    property <int> pack-id: root.pack.id;
+    changed pack-id => {
+        if root.pack-id != 0 {
+            Actions.find-versions(root.pack-id, "");
+        }
     }
     init => { root.choose(0); }
     spacing: 14px;
@@ -382,6 +767,10 @@ component New inherits VerticalLayout {
                 current: root.kind;
                 chosen(i) => { root.choose(i); }
             }
+        }
+        if root.kind == 0 || (root.is-pack && root.pack.id != 0): VersionChoice {
+            width: root.is-pack ? 300px : 170px;
+            project: root.pack.id;
         }
         if root.is-plain: Labeled {
             width: 170px;
@@ -410,7 +799,7 @@ component New inherits VerticalLayout {
         }
     }
     if root.kind == 0: Muted {
-        text: @tr("The newest server pack of its makers, with Forge and all mods. No key needed.");
+        text: @tr("The server pack of its makers, with Forge and all mods. Players need the same version. No key needed.");
         wrap: word-wrap;
     }
     if root.is-pack: Finder {
@@ -464,6 +853,7 @@ component New inherits VerticalLayout {
                     game: root.is-plain ? State.games[root.game] : "",
                     memory: root.memory,
                     project: root.pack.id,
+                    version: State.version,
                 });
                 root.created();
             }
@@ -473,15 +863,19 @@ component New inherits VerticalLayout {
 
 export component SetupsDialog inherits Dialog {
     callback open-key();
+    // A console was opened in the terminals.
+    callback open-console();
     property <Page> page;
-    // The setup whose mods or whose update is on the screen.
+    // The setup whose mods or options are on the screen.
     property <SetupRow> chosen;
+    property <int> first-tab;
     property <bool> updates: State.work.kind == WorkKind.update;
     property <bool> working: (State.work.kind == WorkKind.set-up || root.updates) && State.work.name != "";
-    title: root.page == Page.new ? @tr("New Minecraft server")
+    title: root.page == Page.types ? @tr("Add a service")
+        : root.page == Page.new ? @tr("New Minecraft server")
         : root.page == Page.mods || root.page == Page.add ? @tr("Mods for {}", root.chosen.name)
-        : root.page == Page.update ? @tr("Update {}", root.chosen.name)
-        : @tr("Addons on {}", State.server.name);
+        : root.page == Page.options ? @tr("Options of {}", root.chosen.name)
+        : @tr("Services on {}", State.server.name);
     card-width: 640px;
     card-height: 500px;
     init => {
@@ -524,7 +918,7 @@ export component SetupsDialog inherits Dialog {
             }
             if !State.setups-busy: Muted {
                 horizontal-alignment: center;
-                text: @tr("Inkeeper can set up a Minecraft server for you, with Java, mods and scripts to start and stop it.");
+                text: @tr("Add a service, such as a Minecraft server, and Inkeeper sets it up for you.");
                 wrap: word-wrap;
             }
         }
@@ -538,7 +932,17 @@ export component SetupsDialog inherits Dialog {
                 }
                 update => {
                     root.chosen = setup;
-                    root.page = Page.update;
+                    root.first-tab = 2;
+                    root.page = Page.options;
+                }
+                options => {
+                    root.chosen = setup;
+                    root.first-tab = 0;
+                    root.page = Page.options;
+                }
+                console => {
+                    Actions.open-console(setup.folder, @tr("It is not running, so nothing was sent."));
+                    root.open-console();
                 }
             }
         }
@@ -553,16 +957,20 @@ export component SetupsDialog inherits Dialog {
             VerticalLayout {
                 alignment: center;
                 TextButton {
-                    label: @tr("New Minecraft server…");
+                    label: @tr("Add service…");
                     icon: @image-url("icons/plus.svg");
                     main: true;
-                    clicked => { root.page = Page.new; }
+                    clicked => { root.page = Page.types; }
                 }
             }
         }
     }
-    if root.page == Page.new: New {
+    if root.page == Page.types: Types {
         back => { root.page = Page.overview; }
+        minecraft => { root.page = Page.new; }
+    }
+    if root.page == Page.new: New {
+        back => { root.page = Page.types; }
         created => { root.page = Page.overview; }
         open-key => { root.open-key(); }
     }
@@ -571,10 +979,10 @@ export component SetupsDialog inherits Dialog {
         back => { root.page = Page.overview; }
         add => { root.page = Page.add; }
     }
-    if root.page == Page.update: Update {
+    if root.page == Page.options: Options {
         setup: root.chosen;
+        first-tab: root.first-tab;
         back => { root.page = Page.overview; }
-        begun => { root.page = Page.overview; }
     }
     if root.page == Page.add: VerticalLayout {
         vertical-stretch: 1;
@@ -584,13 +992,23 @@ export component SetupsDialog inherits Dialog {
             label: @tr("Search mods");
             init => { self.start(); }
             open-key => { root.open-key(); }
+            property <int> id: self.picked.id;
+            changed id => {
+                if self.id != 0 {
+                    Actions.find-versions(self.id, root.chosen.folder);
+                }
+            }
+        }
+        if finder.picked.id != 0: version := VersionChoice {
+            project: finder.picked.id;
+            folder: root.chosen.folder;
         }
         HorizontalLayout {
             spacing: 8px;
             Muted {
                 horizontal-stretch: 1;
                 text: State.work.kind == WorkKind.add-mod && State.work.name != "" ? @tr("Adding {}", State.work.name)
-                    : @tr("What a mod needs comes with it.");
+                    : @tr("What a mod needs comes with it. Another version of the same mod is taken out.");
                 overflow: elide;
             }
             TextButton {
@@ -600,9 +1018,9 @@ export component SetupsDialog inherits Dialog {
             TextButton {
                 label: @tr("Add mod");
                 main: true;
-                enabled: finder.picked.id != 0;
+                enabled: finder.picked.id != 0 && State.versions.length > 0;
                 clicked => {
-                    Actions.add-mod(root.chosen.folder, finder.picked.id, finder.picked.name);
+                    Actions.add-mod(root.chosen.folder, finder.picked.id, State.version, finder.picked.name);
                     finder.picked = { };
                 }
             }
