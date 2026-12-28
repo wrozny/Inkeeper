@@ -6,6 +6,7 @@ import time
 import traceback
 
 import cases_mcp  # noqa: F401
+import cases_setups  # noqa: F401
 import cases_window  # noqa: F401  (importing registers the cases)
 from harness import CASES, Env
 

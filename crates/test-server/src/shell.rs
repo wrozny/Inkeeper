@@ -14,7 +14,8 @@ fn shell(root: &Path) -> (String, String) {
         let git = r"C:\Program Files\Git";
         (
             format!(r"{git}\usr\bin\sh.exe"),
-            format!(r"{git}\usr\bin;{git}\mingw64\bin;{own}"),
+            // Newer ones have the second folder, older ones the third.
+            format!(r"{git}\usr\bin;{git}\ucrt64\bin;{git}\mingw64\bin;{own}"),
         )
     } else {
         let system = std::env::var("PATH").unwrap_or_default();

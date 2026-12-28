@@ -1,9 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox } from "controls.slint";
+import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox, Field, Labeled, Prose } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
-import { State, Actions } from "state.slint";
+import { State, Actions, WebProblem } from "state.slint";
 
 component Tab inherits Pressable {
     in property <image> icon;
@@ -195,13 +195,73 @@ component Agents inherits Rectangle {
     }
 }
 
+component Addons inherits VerticalLayout {
+    property <string> page: "console.curseforge.com";
+    alignment: start;
+    spacing: 12px;
+    VerticalLayout {
+        spacing: 4px;
+        Heading { text: @tr("Key for CurseForge"); }
+        Muted {
+            text: @tr("For modpacks and mods on Minecraft servers. CurseForge gives you the key for free:");
+            wrap: word-wrap;
+        }
+        Prose {
+            text: root.page;
+            accessible-label: @tr("Page with the key");
+        }
+    }
+    if State.has-key: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: @image-url("icons/check.svg");
+                colorize: Theme.good;
+            }
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: @tr("The key is saved, encrypted for your Windows user.");
+            overflow: elide;
+        }
+        TextButton {
+            label: @tr("Remove key");
+            clicked => { Actions.forget-key(); }
+        }
+    }
+    if !State.has-key: Labeled {
+        label: @tr("API key");
+        problem: State.key-problem == WebProblem.key-refused ? @tr("CurseForge does not accept this key.")
+            : State.key-problem == WebProblem.offline ? @tr("CurseForge cannot be reached. The key is not saved yet.")
+            : State.key-problem != WebProblem.none ? @tr("CurseForge gave no useful answer. The key is not saved yet.") : "";
+        HorizontalLayout {
+            spacing: 8px;
+            key := Field {
+                horizontal-stretch: 1;
+                label: @tr("API key");
+                secret: true;
+                invalid: State.key-problem == WebProblem.key-refused;
+                accepted => { Actions.save-key(self.text); }
+            }
+            TextButton {
+                label: State.key-busy ? @tr("Checking…") : @tr("Save key");
+                main: true;
+                enabled: key.text != "" && !State.key-busy;
+                clicked => { Actions.save-key(key.text); }
+            }
+        }
+    }
+}
+
 // Tabs on the left, the settings of the selected one on the right.
 export component SettingsDialog inherits Dialog {
     title: @tr("Settings");
     card-width: 760px;
     card-height: 440px;
 
-    property <int> tab;
+    in property <int> first-tab;
+    property <int> tab: root.first-tab;
 
     HorizontalLayout {
         vertical-stretch: 1;
@@ -228,6 +288,12 @@ export component SettingsDialog inherits Dialog {
                 selected: root.tab == 2;
                 clicked => { root.tab = 2; }
             }
+            Tab {
+                label: @tr("Addons");
+                icon: @image-url("icons/addon.svg");
+                selected: root.tab == 3;
+                clicked => { root.tab = 3; }
+            }
         }
         Rectangle {
             width: 1px;
@@ -236,5 +302,6 @@ export component SettingsDialog inherits Dialog {
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
         if root.tab == 1: Files { horizontal-stretch: 1; }
         if root.tab == 2: Agents { horizontal-stretch: 1; }
+        if root.tab == 3: Addons { horizontal-stretch: 1; }
     }
 }

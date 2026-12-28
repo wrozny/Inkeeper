@@ -788,3 +788,216 @@ msgstr "{} już tam jest. Nic nigdy nie jest zastępowane."
 
 msgid "{} so far"
 msgstr "Na razie {}"
+
+msgid "The server needs it to set up {}."
+msgstr "Serwer potrzebuje tego, aby przygotować: {}."
+
+msgid "Downloading Java…"
+msgstr "Pobieranie Javy…"
+
+msgid "Downloading the modpack…"
+msgstr "Pobieranie paczki modów…"
+
+msgid "Installing the game…"
+msgstr "Instalowanie gry…"
+
+msgid "Downloading mods…"
+msgstr "Pobieranie modów…"
+
+msgid "Finishing…"
+msgstr "Kończenie…"
+
+msgid "Preparing…"
+msgstr "Przygotowywanie…"
+
+msgid "{0} {1}%"
+msgstr "{0} {1}%"
+
+msgid "Setting up {}"
+msgstr "Przygotowywanie: {}"
+
+msgid "Adding {}"
+msgstr "Dodawanie: {}"
+
+msgid "Key for CurseForge"
+msgstr "Klucz do CurseForge"
+
+msgid "For modpacks and mods on Minecraft servers. CurseForge gives you the key for free:"
+msgstr "Do paczek modów i modów na serwerach Minecraft. CurseForge daje klucz za darmo:"
+
+msgid "Page with the key"
+msgstr "Strona z kluczem"
+
+msgid "The key is saved, encrypted for your Windows user."
+msgstr "Klucz jest zapisany i zaszyfrowany dla twojego konta Windows."
+
+msgid "Remove key"
+msgstr "Usuń klucz"
+
+msgid "API key"
+msgstr "Klucz API"
+
+msgid "CurseForge does not accept this key."
+msgstr "CurseForge nie przyjmuje tego klucza."
+
+msgid "CurseForge cannot be reached. The key is not saved yet."
+msgstr "Nie można połączyć się z CurseForge. Klucz nie jest jeszcze zapisany."
+
+msgid "CurseForge gave no useful answer. The key is not saved yet."
+msgstr "CurseForge nie odpowiedział poprawnie. Klucz nie jest jeszcze zapisany."
+
+msgid "Checking…"
+msgstr "Sprawdzanie…"
+
+msgid "Save key"
+msgstr "Zapisz klucz"
+
+msgid "Addons"
+msgstr "Dodatki"
+
+msgid "Off"
+msgstr "Wyłączony"
+
+msgid "Running"
+msgstr "Działa"
+
+msgid "One moment…"
+msgstr "Chwileczkę…"
+
+msgid "Address for players"
+msgstr "Adres dla graczy"
+
+msgid "Add mods…"
+msgstr "Dodaj mody…"
+
+msgid "Start"
+msgstr "Włącz"
+
+msgid "Modpacks and mods come from CurseForge, which needs an API key."
+msgstr "Paczki modów i mody pochodzą z CurseForge, a ten wymaga klucza API."
+
+msgid "CurseForge does not accept your API key any more."
+msgstr "CurseForge nie przyjmuje już twojego klucza API."
+
+msgid "CurseForge cannot be reached."
+msgstr "Nie można połączyć się z CurseForge."
+
+msgid "CurseForge gave no useful answer."
+msgstr "CurseForge nie odpowiedział poprawnie."
+
+msgid "Enter the key…"
+msgstr "Wpisz klucz…"
+
+msgid "Nothing found"
+msgstr "Nic nie znaleziono"
+
+msgid "Modpack from CurseForge"
+msgstr "Paczka modów z CurseForge"
+
+msgid "Vanilla (without mods)"
+msgstr "Vanilla (bez modów)"
+
+msgid "Paper (for plugins)"
+msgstr "Paper (do pluginów)"
+
+msgid "What to set up"
+msgstr "Co przygotować"
+
+msgid "Version"
+msgstr "Wersja"
+
+msgid "Not available"
+msgstr "Niedostępne"
+
+msgid "The versions cannot be loaded. Is this computer online?"
+msgstr "Nie można pobrać listy wersji. Czy ten komputer ma internet?"
+
+msgid "The newest server pack of its makers, with Forge and all mods. No key needed."
+msgstr "Najnowsza paczka serwerowa od twórców, z Forge i wszystkimi modami. Bez klucza."
+
+msgid "Search modpacks"
+msgstr "Szukaj paczek modów"
+
+msgid "Memory"
+msgstr "Pamięć"
+
+msgid "I accept the terms of Minecraft: aka.ms/MinecraftEULA"
+msgstr "Akceptuję warunki Minecrafta: aka.ms/MinecraftEULA"
+
+msgid "Back"
+msgstr "Wstecz"
+
+msgid "Set up"
+msgstr "Przygotuj"
+
+msgid "New Minecraft server"
+msgstr "Nowy serwer Minecraft"
+
+msgid "Mods for {}"
+msgstr "Mody do: {}"
+
+msgid "Addons on {}"
+msgstr "Dodatki na {}"
+
+msgid "Nothing is set up here yet"
+msgstr "Nic tu jeszcze nie ma"
+
+msgid "Inkeeper can set up a Minecraft server for you, with Java, mods and scripts to start and stop it."
+msgstr "Inkeeper może przygotować serwer Minecraft: z Javą, modami oraz skryptami do włączania i wyłączania."
+
+msgid "If nobody can join, open the port of the game (usually 25565) in the firewall of the server. On Oracle Cloud also in the security list of its network."
+msgstr "Jeśli nikt nie może dołączyć, otwórz port gry (zwykle 25565) w zaporze serwera. W Oracle Cloud także na liście zabezpieczeń (security list) sieci."
+
+msgid "New Minecraft server…"
+msgstr "Nowy serwer Minecraft…"
+
+msgid "Search mods"
+msgstr "Szukaj modów"
+
+msgid "What a mod needs comes with it."
+msgstr "Mody wymagane przez wybrany mod dodadzą się same."
+
+msgid "Add mod"
+msgstr "Dodaj mod"
+
+msgid "Ready to start"
+msgstr "Gotowe do włączenia"
+
+msgid "Mods added"
+msgstr "Dodano mody"
+
+msgid "Nothing to add"
+msgstr "Nie ma czego dodać"
+
+msgid "That did not work"
+msgstr "Nie udało się"
+
+msgid "{} is set up. Start it under Addons."
+msgstr "{} jest gotowy. Włączysz go w Dodatkach."
+
+msgid "The pages with the versions cannot be reached from this computer. Needed for {}."
+msgstr "Ten komputer nie może połączyć się ze stronami z wersjami. Potrzebne do: {}."
+
+msgid "CurseForge does not accept your API key for {}. Check it in the settings under Addons."
+msgstr "CurseForge nie przyjmuje twojego klucza API ({}). Sprawdź go w ustawieniach, w zakładce Dodatki."
+
+msgid "There is no Java for the processor of this server: {}"
+msgstr "Nie ma Javy dla procesora tego serwera: {}"
+
+msgid "There is no version of {} that fits."
+msgstr "Nie ma pasującej wersji: {}."
+
+msgid "Their authors allow the download only on the page of CurseForge. Put them into the folder mods yourself:\n{}"
+msgstr "Autorzy pozwalają pobrać je tylko na stronie CurseForge. Wgraj je samodzielnie do folderu mods:\n{}"
+
+msgid "The connection was lost while setting up {}"
+msgstr "Połączenie przerwało się podczas przygotowywania: {}"
+
+msgid "They work after the next start of the server.\n{}"
+msgstr "Zadziałają po ponownym włączeniu serwera.\n{}"
+
+msgid "{} and everything it needs is there already."
+msgstr "{} i wszystko, czego wymaga, już tu jest."
+
+msgid "The server could not download everything, or it arrived damaged. Try it again later.\n{}"
+msgstr "Serwer nie pobrał wszystkiego albo pobrany plik jest uszkodzony. Spróbuj ponownie później.\n{}"

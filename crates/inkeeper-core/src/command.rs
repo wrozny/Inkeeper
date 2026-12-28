@@ -52,7 +52,7 @@ pub async fn run(
     input: Option<&[u8]>,
     limit: usize,
 ) -> Result<Output, russh::Error> {
-    work(connection, command, input, limit, None).await
+    work(connection, command, input, true, limit, None).await
 }
 
 /// The same, but what the command says goes to `sink` instead, however much it is. An error of the
@@ -62,13 +62,25 @@ pub async fn run_into(
     command: &[u8],
     sink: &mut (dyn Write + Send),
 ) -> Result<Output, russh::Error> {
-    work(connection, command, None, LIMIT, Some(sink)).await
+    work(connection, command, None, true, LIMIT, Some(sink)).await
+}
+
+/// The same with some input, after which the input stays open. So the command can tell from its end
+/// that nobody waits any more.
+pub(crate) async fn run_watched(
+    connection: &Connection,
+    command: &[u8],
+    input: &[u8],
+    sink: &mut (dyn Write + Send),
+) -> Result<Output, russh::Error> {
+    work(connection, command, Some(input), false, LIMIT, Some(sink)).await
 }
 
 async fn work(
     connection: &Connection,
     command: &[u8],
     input: Option<&[u8]>,
+    ends: bool,
     limit: usize,
     mut sink: Option<&mut (dyn Write + Send)>,
 ) -> Result<Output, russh::Error> {
@@ -78,7 +90,9 @@ async fn work(
     channel.exec(true, command).await?;
     if let Some(input) = input {
         channel.data(input).await?;
-        channel.eof().await?;
+        if ends {
+            channel.eof().await?;
+        }
     }
     let mut output = Output::default();
     let mut ended = false;

@@ -4,6 +4,7 @@ mod arrange;
 mod drops;
 mod editor;
 mod jobs;
+mod setups;
 mod terminals;
 
 pub use editor::find;
@@ -67,6 +68,7 @@ pub struct Shell {
     question: Option<drops::Question>,
     /// What was made on the server and is chosen once the tree has it.
     awaited: Option<Vec<u8>>,
+    setups: setups::Setups,
     look: Option<arrange::Look>,
     /// A program the user may want to install, and what for.
     install: Option<(String, Then)>,
@@ -136,6 +138,7 @@ impl Shell {
             terminals: terminals::Terminals::default(),
             question: None,
             awaited: None,
+            setups: setups::Setups::default(),
             look: None,
             install: None,
             passphrases: HashMap::new(),
@@ -147,6 +150,7 @@ impl Shell {
             state.set_terminal_lines(shell.terminal_lines());
         });
         shell.show_settings();
+        shell.show_key();
         shell.show_servers();
         match shell.servers.current().map(|server| server.id) {
             Some(id) => shell.open_server(id),
@@ -537,6 +541,11 @@ impl Shell {
         }
     }
 
+    /// Whether an answer still belongs to the connection there is.
+    pub fn is_attempt(&self, attempt: u64) -> bool {
+        self.link.is_current(attempt)
+    }
+
     pub fn link_event(&mut self, attempt: u64, event: Event) {
         if !self.link.is_current(attempt) {
             return;
@@ -685,6 +694,7 @@ impl Shell {
         self.awaited = None;
         self.install = None;
         self.close_terminals();
+        self.forget_setups();
         self.tree.clear();
         self.state(|state| state.set_files_problem("".into()));
         self.show_files();

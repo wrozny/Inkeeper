@@ -96,7 +96,7 @@ impl Kind {
 
 /// Lists a zip, or unpacks it to a folder. Python takes names for those of old DOS when the zip does
 /// not say that they are UTF-8, but Linux leaves that out.
-const PYTHON: &str = r#"
+pub(crate) const PYTHON: &str = r#"
 PYTHON='
 import sys, zipfile
 archive = zipfile.ZipFile(sys.argv[1])

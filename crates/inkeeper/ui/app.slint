@@ -10,6 +10,7 @@ import { ArchiveDialog, DropDialog, InstallDialog, NameDialog, RemoveFileDialog 
 import { Label } from "controls.slint";
 import { Editor, UnsavedDialog } from "editor.slint";
 import { TerminalPanel } from "terminal.slint";
+import { SetupsDialog } from "setups.slint";
 import { Toasts } from "toasts.slint";
 
 export { State, Actions, Theme }
@@ -27,7 +28,10 @@ export component App inherits Window {
     no-frame: true;
     resize-border-width: root.maximized ? 0px : 5px;
 
+    // As the user has set it. What does not fit is only shown smaller, because a minimized window has
+    // a tiny size and the width has to be the same afterwards.
     property <length> files-width: 300px;
+    property <length> most-files: 880px;
     property <length> terminal-height: 260px;
     property <bool> terminal-open;
 
@@ -66,11 +70,7 @@ export component App inherits Window {
         root.resized();
     }
     function resized() {
-        // A minimized window has no size.
-        if root.width <= 0px || root.height <= 0px {
-            return;
-        }
-        root.files-width = min(root.files-width, root.width - 360px);
+        root.most-files = max(200px, root.width - 360px);
         OpenMenu.max-height = root.height - 16px;
         OpenMenu.window-width = root.width;
         Drag.window-width = root.width;
@@ -94,8 +94,12 @@ export component App inherits Window {
             Actions.stop-looking();
         }
     }
+    property <int> settings-tab;
     property <int> asks-install: State.asks-install;
-    changed asks-install => { install.show(); }
+    changed asks-install => {
+        setups.close();
+        install.show();
+    }
     property <bool> looks-into: State.looks-into;
     changed looks-into => {
         if root.looks-into {
@@ -116,6 +120,7 @@ export component App inherits Window {
 
     function open-dialog(kind: DialogKind) {
         if kind == DialogKind.settings {
+            root.settings-tab = 0;
             settings.show();
         } else if kind == DialogKind.server {
             server.show();
@@ -162,13 +167,14 @@ export component App inherits Window {
                 }
                 terminal-open: root.terminal-open;
                 toggle-terminal => { root.toggle-terminal(); }
+                open-setups => { setups.show(); }
             }
             // Files on the left, what is opened from them in the middle, the terminal below it.
             HorizontalLayout {
                 vertical-stretch: 1;
                 files := FilesPane {
                     visible: State.has-files;
-                    width: State.has-files ? root.files-width : 0px;
+                    width: State.has-files ? min(root.files-width, root.most-files) : 0px;
                     requested(what, file) => {
                         if what == AfterMenu.remove {
                             root.asked = file;
@@ -196,7 +202,7 @@ export component App inherits Window {
                         width: 7px;
                         mouse-cursor: MouseCursor.ew-resize;
                         moved => {
-                            root.files-width = min(root.width - 360px, max(200px, root.files-width + self.mouse-x - self.pressed-x));
+                            root.files-width = min(root.most-files, max(200px, files.width + self.mouse-x - self.pressed-x));
                         }
                     }
                 }
@@ -250,7 +256,11 @@ export component App inherits Window {
         }
     }
 
-    Toasts { }
+    Toasts {
+        // A dialog shows them itself.
+        visible: !(settings.is-open || setups.is-open || server.is-open || remove-server.is-open || remove-file.is-open
+            || name.is-open || drop.is-open || install.is-open || archive.is-open || unsaved.is-open);
+    }
 
     // What is dragged, beside the pointer.
     if Drag.active: Rectangle {
@@ -272,8 +282,19 @@ export component App inherits Window {
     }
 
     settings := SettingsDialog {
+        first-tab: root.settings-tab;
         width: root.width;
         height: root.height;
+    }
+
+    setups := SetupsDialog {
+        width: root.width;
+        height: root.height;
+        open-key => {
+            self.close();
+            root.settings-tab = 3;
+            settings.show();
+        }
     }
 
     server := ServerDialog {

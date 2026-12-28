@@ -1,11 +1,14 @@
 """Scenarios of the window."""
 
+import ctypes
 import json
 import os
+import pathlib
+import sys
 import time
 import zipfile
 
-from harness import case, free_port
+from harness import REPO, case, free_port
 
 
 def open_settings(window, server="Inkeeper"):
@@ -69,8 +72,8 @@ def window_settings_by_keyboard(env):
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.shows("Settings", "Groupbox")
-    # Close, the three tabs, then the language.
-    for _ in range(5):
+    # Close, the four tabs, then the language.
+    for _ in range(6):
         window.key(window.TAB)
     window.key(window.RETURN)
     window.shows("Polski", "Button")
@@ -324,11 +327,11 @@ def window_unreadable_servers(env):
     assert len(list(env.home.glob("servers.unreadable-*.json"))) == 1
 
 
-def with_files(env, delay=0, picks=""):
+def with_files(env, delay=0, picks="", backend="headless-software", **variables):
     """A window that is connected to a server whose files the scenario has prepared."""
     user_key, host_key, port = env.key("id_ed25519"), env.host_key(), free_port()
     server = env.server(port, host_key, user_key, delay)
-    window = env.window(INKEEPER_PICKS=picks)
+    window = env.window(INKEEPER_PICKS=picks, SLINT_BACKEND=backend, **variables)
     fill(window, port)
     window.click("Connect")
     window.click("Trust and connect")
@@ -414,6 +417,52 @@ def window_files_refresh(env):
     connected(window)
     window.shows("c.txt", "ListItem")
     chosen(window, "a.txt")
+
+
+def real_window(process):
+    """Minimizes (6) or restores (9) the real window of a process, as the taskbar does."""
+    user, handles = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def look(handle, _):
+        owner = ctypes.c_ulong()
+        user.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(owner))
+        if owner.value == process.pid and user.IsWindowVisible(ctypes.c_void_p(handle)):
+            handles.append(handle)
+        return True
+
+    user.EnumWindows(look, None)
+    return lambda how: user.ShowWindow(ctypes.c_void_p(handles[0]), how)
+
+
+@case
+def window_files_minimized(env):
+    """The files are still there after the window was minimized, also when they were read again
+    meanwhile. Needs a real window, because only that one can be minimized."""
+    if os.name != "nt":
+        return "only on Windows"
+    for number in range(60):
+        (env.files / f"folder-{number:02}").mkdir()
+    window, _, _ = with_files(env, backend="winit-software")
+    window.shows("folder-00", "ListItem")
+    show = real_window(window.process)
+
+    def size():
+        return window.tool("get_window_properties", windowHandle=window.handle)["size"].get("width", 0)
+
+    def rows():
+        return len(window.find(matchElementAccessibleRole="ListItem"))
+
+    width, before = size(), rows()
+    for _ in range(2):
+        show(6)
+        window.wait(lambda: size() < 400)
+        window.key("\uf708")
+        time.sleep(0.3)
+        show(9)
+        window.wait(lambda: size() == width)
+        window.wait(lambda: rows() == before)
+    window.shows("folder-00", "ListItem")
 
 
 @case
@@ -569,9 +618,13 @@ def archive(window, name, choice):
     window.click(choice)
 
 
+# The Python of Windows, which the shell of the server would not find by its name.
+PYTHON = f'exec "{pathlib.Path(sys.executable).as_posix()}" -X utf8 "{(REPO / "crates/test-server/python3.py").as_posix()}" "$@"'
+
+
 def python_for_windows(env):
     if os.name == "nt":
-        tool(env, "python3", 'exec python "$@"')
+        tool(env, "python3", PYTHON)
 
 
 def tool(env, name, script):

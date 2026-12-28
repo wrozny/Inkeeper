@@ -180,7 +180,8 @@ export component InstallDialog inherits Dialog {
     title: @tr("Install {} on the server?", State.install.tool);
     card-width: 460px;
     Label {
-        text: State.install.packs ? @tr("The server has no program that can pack {}.", State.install.name)
+        text: State.install.sets-up ? @tr("The server needs it to set up {}.", State.install.name)
+            : State.install.packs ? @tr("The server has no program that can pack {}.", State.install.name)
             : @tr("The server has no program that can open {}.", State.install.name);
         wrap: word-wrap;
     }

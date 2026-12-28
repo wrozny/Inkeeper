@@ -13,7 +13,11 @@ component Toast inherits Rectangle {
     property <ToastKind> kind: root.toast.kind;
     property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved
         || root.not-downloaded || root.not-uploaded || root.not-removed || root.not-unpacked || root.not-packed
-        || root.kind == ToastKind.install-stopped;
+        || root.kind == ToastKind.install-stopped || root.not-set-up;
+    property <bool> not-set-up: root.kind == ToastKind.setup-failed || root.kind == ToastKind.setup-offline
+        || root.kind == ToastKind.setup-key || root.kind == ToastKind.setup-processor || root.kind == ToastKind.setup-no-version
+        || root.kind == ToastKind.setup-blocked || root.kind == ToastKind.setup-full || root.kind == ToastKind.setup-stopped
+        || root.kind == ToastKind.setup-download;
     property <bool> not-downloaded: root.kind == ToastKind.download-failed || root.kind == ToastKind.download-denied
         || root.kind == ToastKind.download-missing || root.kind == ToastKind.disk-full;
     property <bool> not-uploaded: root.kind == ToastKind.upload-failed || root.kind == ToastKind.upload-denied
@@ -45,7 +49,11 @@ component Toast inherits Rectangle {
         : root.not-unpacked || root.kind == ToastKind.extract-password ? @tr("Not unpacked")
         : root.kind == ToastKind.packed-partly ? @tr("Packed")
         : root.not-packed ? @tr("Not packed")
-        : root.not-installed ? @tr("Not installed")
+        : root.not-installed || root.not-set-up ? @tr("Not installed")
+        : root.kind == ToastKind.setup-done ? @tr("Ready to start")
+        : root.kind == ToastKind.mods-added ? @tr("Mods added")
+        : root.kind == ToastKind.mod-there ? @tr("Nothing to add")
+        : root.kind == ToastKind.switch-failed ? @tr("That did not work")
         : root.not-changed ? @tr("Nothing was changed")
         : root.not-opened ? @tr("Not opened")
         : root.kind == ToastKind.disk-full ? @tr("The disk is full")
@@ -78,6 +86,21 @@ component Toast inherits Rectangle {
             ? @tr("The server does not offer {} for installation. You have to add it in the terminal.", toast.detail)
         : root.kind == ToastKind.install-stopped
             ? @tr("The connection was lost while installing {}", toast.detail)
+        : root.kind == ToastKind.setup-done ? @tr("{} is set up. Start it under Addons.", toast.detail)
+        : root.kind == ToastKind.setup-offline
+            ? @tr("The pages with the versions cannot be reached from this computer. Needed for {}.", toast.detail)
+        : root.kind == ToastKind.setup-key
+            ? @tr("CurseForge does not accept your API key for {}. Check it in the settings under Addons.", toast.detail)
+        : root.kind == ToastKind.setup-processor ? @tr("There is no Java for the processor of this server: {}", toast.detail)
+        : root.kind == ToastKind.setup-no-version ? @tr("There is no version of {} that fits.", toast.detail)
+        : root.kind == ToastKind.setup-blocked
+            ? @tr("Their authors allow the download only on the page of CurseForge. Put them into the folder mods yourself:\n{}", toast.detail)
+        : root.kind == ToastKind.setup-download
+            ? @tr("The server could not download everything, or it arrived damaged. Try it again later.\n{}", toast.detail)
+        : root.kind == ToastKind.setup-full ? @tr("There is no room on the server for {}", toast.detail)
+        : root.kind == ToastKind.setup-stopped ? @tr("The connection was lost while setting up {}", toast.detail)
+        : root.kind == ToastKind.mods-added ? @tr("They work after the next start of the server.\n{}", toast.detail)
+        : root.kind == ToastKind.mod-there ? @tr("{} and everything it needs is there already.", toast.detail)
         : root.kind == ToastKind.name-taken ? @tr("{} is there already. Nothing is ever replaced.", toast.detail)
         : root.kind == ToastKind.move-inside ? @tr("The folder {} cannot go into itself.", toast.detail)
         : root.kind == ToastKind.change-denied ? @tr("No permission to change {}", toast.detail)
@@ -165,8 +188,10 @@ component Toast inherits Rectangle {
 
 // Lies above everything else and finds its own place in the bottom right corner.
 export component Toasts inherits Rectangle {
+    // For dialogs, whose buttons are on the right.
+    in property <bool> left;
     VerticalLayout {
-        x: parent.width - self.width - 16px;
+        x: root.left ? 16px : parent.width - self.width - 16px;
         y: parent.height - self.height - 16px;
         width: 360px;
         height: self.preferred-height;

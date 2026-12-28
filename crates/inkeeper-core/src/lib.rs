@@ -12,12 +12,15 @@ pub mod host_keys;
 pub mod key_files;
 pub mod pack;
 pub mod remove;
+pub mod secrets;
 pub mod servers;
 pub mod settings;
+pub mod setups;
 pub mod stream;
 pub mod terminal;
 pub mod tools;
 pub mod transfer;
 pub mod upload;
+pub mod web;
 
 pub use russh::keys::PublicKey;
