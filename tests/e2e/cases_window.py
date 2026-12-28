@@ -580,10 +580,14 @@ def window_remove(env):
     (env.files / "kept.txt").write_text("")
     (env.files / "mixed").mkdir()
     (env.files / "mixed" / "locked.txt").write_text("")
+    (env.files / "mixed" / "free.txt").write_text("")
+    (env.files / "mixed" / "deep").mkdir()
+    (env.files / "mixed" / "deep" / "locked too.txt").write_text("")
     window, _, _ = with_files(env)
     menu(window, "old", "Delete…")
     asks = window.inside("Delete this folder?")
     assert asks.value("Path") == "/home/ubuntu/old"
+    asks.shows("Everything in it is deleted from 127.0.0.1. There is no recycle bin to get it back from.")
     asks.click("Cancel")
     window.hides("Delete this folder?", "Groupbox")
     assert (env.files / "old").exists()
@@ -595,6 +599,11 @@ def window_remove(env):
     menu(window, "mixed", "Delete…")
     window.inside("Delete this folder?").click("Delete")
     window.shows("Not deleted")
+    said = [f"No permission to delete /home/ubuntu/mixed/{name}. Left in total: 2. Everything else is deleted."
+            for name in ("locked.txt", "deep/locked too.txt")]
+    assert window.value("Message") in said
+    window.click("Close")
+    assert not (env.files / "mixed" / "free.txt").exists()
 
     # With the keyboard, as in every list of files.
     window.click("kept.txt", "ListItem")
@@ -609,6 +618,26 @@ def window_remove(env):
         assert not window.all("Delete…"), f"{name} can be deleted"
         window.key(window.ESCAPE)
         window.hides("Open terminal here", "Button")
+
+    # The open file is closed with it, but not with a text that is not saved.
+    for typed in (False, True):
+        (env.files / "open").mkdir()
+        (env.files / "open" / "notes.txt").write_text("a")
+        window.click("Refresh (F5)")
+        window.click("open", "ListItem")
+        window.key(window.RIGHT)
+        menu(window, "notes.txt", "Edit")
+        window.shows("Content of notes.txt")
+        if typed:
+            window.type("Content of notes.txt", "b")
+        menu(window, "open", "Delete…")
+        window.inside("Delete this folder?").click("Delete")
+        window.hides("open", "ListItem")
+        if typed:
+            window.shows("Not saved: the file on the server was changed or deleted after you opened it.")
+            assert window.value("Content of notes.txt") == "b"
+        else:
+            window.hides("Content of notes.txt")
 
 
 def archive(window, name, choice):
@@ -845,8 +874,8 @@ def window_move(env):
 
 @case
 def window_upload(env):
-    """Files and folders of this computer go into the folder whose menu was used. Nothing is
-    replaced, and a folder without permission says so."""
+    """Files and folders of this computer go into the folder whose menu was used. Names that are taken
+    are asked about, and a folder without permission says so."""
     here = env.path / "mine"
     (here / "site" / "deep").mkdir(parents=True)
     (here / "site" / "deep" / "a.txt").write_text("a")
@@ -860,10 +889,83 @@ def window_upload(env):
     window.wait(lambda: (inbox / "b.txt").read_text() == "b")
     window.hides("Uploading b.txt")
     menu(window, "inbox", "Upload files…")
+    asks = window.inside("Upload all of these (2)?")
+    assert asks.value("Already there", "TextInput") == "site\nb.txt"
+    assert not asks.all("Skip", "Button") and not asks.all("Do not ask again", "Checkbox")
+    asks.click("Keep both")
     window.wait(lambda: (inbox / "b (2).txt").read_text() == "b")
+    window.hides("Uploading b.txt")
     assert sorted(path.name for path in inbox.iterdir()) == ["b (2).txt", "b.txt", "site", "site (2)"]
+
+    (inbox / "site" / "mine.txt").write_text("mine")
+    (here / "site" / "deep" / "a.txt").write_text("newer a")
+    (here / "b.txt").write_text("newer b")
+    menu(window, "inbox", "Upload files…")
+    window.inside("Upload all of these (2)?").click("Cancel")
+    window.hides("Upload all of these (2)?", "Groupbox")
+    menu(window, "inbox", "Upload files…")
+    window.inside("Upload all of these (2)?").click("Replace")
+    window.wait(lambda: (inbox / "b.txt").read_text() == "newer b")
+    assert (inbox / "site" / "deep" / "a.txt").read_text() == "newer a"
+    assert (inbox / "site" / "mine.txt").read_text() == "mine"
+    window.hides("Uploading b.txt")
+    assert sorted(path.name for path in inbox.iterdir()) == ["b (2).txt", "b.txt", "site", "site (2)"]
+
+    # Two failures share a message, and both are tried again.
     menu(window, "locked", "Upload files…")
-    window.shows("Not uploaded")
+    for _ in range(2):
+        window.wait(lambda: window.value("Message") == "No permission to write to /home/ubuntu/locked\nsite\nb.txt")
+        window.click("Try again")
+
+
+@case
+def window_drag_in(env):
+    """Files dragged from Windows go to where they are let go. A closed folder opens when they rest on
+    it, and the list moves at its ends. Those with a name that is taken can be left out."""
+    here, drag = env.path / "mine", env.path / "drag"
+    here.mkdir()
+    for name in ("a.txt", "b.txt"):
+        (here / name).write_text(f"new {name}")
+    deep = env.files / "box" / "deep"
+    deep.mkdir(parents=True)
+    (deep / "a.txt").write_text("old")
+    for number in range(60):
+        (env.files / f"file {number:02}").write_text("")
+    window, _, _ = with_files(env, INKEEPER_DRAG=str(drag))
+
+    def over(x, y, end=""):
+        draft = drag.with_suffix(".new")
+        draft.write_text("\n".join([f"{x} {y}{end}", str(here / "a.txt"), str(here / "b.txt")]))
+        window.wait(lambda: draft.replace(drag))
+
+    def place(name):
+        row = window.wait(lambda: window.all(name, "ListItem")[0])
+        at, size = row["absolutePosition"], row["size"]
+        return at.get("x", 0) + size["width"] / 2, at.get("y", 0) + size["height"] / 2
+
+    over(*place("box"))
+    window.shows("deep", "ListItem")
+    over(*place("deep"))
+    window.shows("a.txt", "ListItem")
+    over(*place("deep"), " drop")
+    asks = window.inside("Upload all of these (2)?")
+    assert asks.value("Path") == "/home/ubuntu/box/deep"
+    assert asks.value("Already there", "TextInput") == "a.txt"
+    asks.click("Skip")
+    window.wait(lambda: (deep / "b.txt").read_text() == "new b.txt")
+    assert (deep / "a.txt").read_text() == "old"
+
+    x, _ = place("box")
+    assert not window.all("file 59", "ListItem")
+    # The last row that is in sight, and then the first.
+    over(x, 770)
+    window.shows("file 59", "ListItem")
+    over(x, 90)
+    over(*window.wait(lambda: place("box")), " drop")
+    asks = window.inside("Upload all of these (2)?")
+    assert asks.value("Path") == "/home/ubuntu/box"
+    asks.click("Upload")
+    window.wait(lambda: (env.files / "box" / "b.txt").exists())
 
 
 def content(name):
@@ -885,8 +987,18 @@ def window_editor(env):
     window.shows("Not saved")
     window.shortcut("s")
     window.wait(lambda: note.read_bytes() == b"xone\r\ntwo\r\n")
-    # While it is still saving, the next save would be left out.
-    window.hides("Saving…")
+    window.hides("Not saved")
+
+    window.key("u")
+    window.shows("Not saved")
+    window.key(window.TAB)
+    assert window.value(content("note.txt"), "TextInput") == "xu\tone\ntwo\n"
+    window.shortcut("z")
+    assert window.value(content("note.txt"), "TextInput") == "one\ntwo\n"
+    window.shortcut("y")
+    window.key(window.BACKSPACE)
+    window.key(window.BACKSPACE)
+    assert window.value(content("note.txt"), "TextInput") == "xone\ntwo\n"
     window.hides("Not saved")
 
     window.shortcut("f")
@@ -903,7 +1015,6 @@ def window_editor(env):
     window.click("Save anyway")
     window.wait(lambda: note.read_bytes() == b"xone\r\n2\t\r\n")
     window.hides("Save anyway")
-    window.hides("Saving…")
 
     # Opening another one asks, and so does closing the window.
     window.key("y")
@@ -932,8 +1043,37 @@ def window_editor(env):
     assert other.read_text() == "other"
     menu(window, "picture.png", "Edit")
     window.shows("Not opened")
+    window.click("Download")
+    window.wait(lambda: (env.path / "Downloads" / "picture.png").read_bytes() == b"\x89PNG\0\0")
     window.click("Close window")
     assert window.process.wait(5) == 0
+
+
+@case
+def window_editor_slow(env):
+    """What is typed and saved during a save is saved after it, also when the user leaves the file."""
+    note = env.files / "note.txt"
+    note.write_text("a")
+    (env.files / "other.txt").write_text("other")
+    window, _, _ = with_files(env, delay=400)
+    menu(window, "note.txt", "Edit")
+    window.wait(lambda: window.all(content("note.txt"), "TextInput"), 20)
+    window.key("b")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.key("c")
+    window.shortcut("s")
+    window.wait(lambda: note.read_text() == "bca", 20)
+    window.wait(lambda: not window.all("Not saved") and not window.all("Saving…"), 20)
+
+    window.key("d")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.key("e")
+    window.click("Close file")
+    window.inside("Save the changes?").click("Save")
+    window.wait(lambda: note.read_text() == "bcdea", 20)
+    window.wait(lambda: not window.all(content("note.txt"), "TextInput"), 20)
 
 
 SUDO = """#!/bin/sh
@@ -996,6 +1136,62 @@ def says(window, text):
 def enter(window, text):
     for character in text + window.RETURN:
         window.key(character)
+
+
+@case
+def window_terminal_daily(env):
+    """Pasted lines do not run without a question, a terminal with a program is not closed without one,
+    and the height of the panel is still there after a restart."""
+    (env.files / "two.sh").write_text("echo fir''st\necho sec''ond\n")
+    window, _, _ = with_files(env)
+    menu(window, "two.sh", "Edit")
+    window.click(content("two.sh"), "TextInput")
+    window.shortcut("a")
+    window.shortcut("c")
+    window.shortcut("`")
+    says(window, "welcome")
+    window.shortcut("v")
+    asks = window.inside("Run 2 lines?")
+    assert asks.value("Run 2 lines?", "TextInput") == "echo fir''st\necho sec''ond"
+    asks.click("Cancel")
+    window.hides("Run 2 lines?", "Groupbox")
+    # The terminal has the keys again.
+    window.shortcut("v")
+    window.inside("Run 2 lines?").click("Paste and run")
+    says(window, "second")
+
+    window.click("New terminal")
+    window.shows("Terminal 2", "Tab")
+    tool(env, "ps", """case "$*" in
+*ppid*) printf 'pts/0 10 10\\n? 15 -1\\npts/1 20 25\\n' ;;
+*25) echo nano ;;
+esac""")
+    window.click("Close Terminal 1")
+    window.hides("Terminal 2", "Tab")
+    window.click("New terminal")
+    window.shows("Terminal 2", "Tab")
+    window.click("Close Terminal 2")
+    asks = window.inside("Close this terminal?")
+    asks.shows("“nano” is still running in it and will be ended.")
+    asks.click("Cancel")
+    window.hides("Close this terminal?", "Groupbox")
+    window.shows("Terminal 2", "Tab")
+    window.click("Close Terminal 2")
+    window.inside("Close this terminal?").click("Close terminal")
+    window.hides("Terminal 2", "Tab")
+
+    before = window.value("Terminal", "TextInput")
+    ledge = window.find(matchElementId="App::ledge")[0]
+    window.tool("drag_element", elementHandle=ledge, target={"x": 700, "y": 300})
+    after = window.wait(lambda: window.value("Terminal", "TextInput") != before and window.value("Terminal", "TextInput"))
+    assert int(after.split("x")[1]) > int(before.split("x")[1]) + 5
+    window.wait(lambda: json.loads((env.home / "settings.json").read_text())["terminal_height"] > 400)
+    window.click("Close window")
+    assert window.process.wait(5) == 0
+    window = env.window()
+    connected(window)
+    window.shortcut("`")
+    window.wait(lambda: window.value("Terminal", "TextInput") == after)
 
 
 @case

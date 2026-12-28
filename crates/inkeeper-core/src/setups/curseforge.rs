@@ -161,9 +161,15 @@ async fn newest(key: &str, project: u32, fits: &str) -> Result<File, Failure> {
         .ok_or(Failure::Missing)
 }
 
-/// The newest version of a modpack, and what its makers offer for servers, if they do.
-pub async fn pack(key: &str, project: u32) -> Result<(File, Option<File>), Failure> {
-    let file = newest(key, project, "").await?;
+/// The newest version of a modpack, and what its makers offer for servers, if they do. With a `game`
+/// only among those for this version of it.
+pub async fn pack(
+    key: &str,
+    project: u32,
+    game: Option<&str>,
+) -> Result<(File, Option<File>), Failure> {
+    let fits = game.map(|game| format!("&gameVersion={}", web::encode(game)));
+    let file = newest(key, project, &fits.unwrap_or_default()).await?;
     let server = match file.server_pack_file_id.filter(|id| *id != 0) {
         None => None,
         Some(id) => {
@@ -282,7 +288,7 @@ async fn projects(key: &str, ids: &[u32]) -> Result<HashMap<u32, Project>, Failu
 }
 
 /// What names of files of the same mod have in common: the letters before the version.
-fn stem(name: &str) -> String {
+pub(super) fn stem(name: &str) -> String {
     let name = name.to_lowercase();
     let end = (name.char_indices())
         .zip(name.chars().skip(1))

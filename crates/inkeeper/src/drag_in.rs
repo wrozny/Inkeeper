@@ -15,6 +15,8 @@ struct Drag {
 }
 
 pub fn listen(app: &App) {
+    #[cfg(feature = "test-driver")]
+    play(app);
     let drag = Rc::new(RefCell::new(Drag::default()));
     let weak = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
@@ -54,6 +56,39 @@ pub fn listen(app: &App) {
         }
         EventResult::Propagate
     });
+}
+
+/// Plays files that are dragged above the window, because the window of a test has no mouse. The file
+/// in `INKEEPER_DRAG` says where: `x y`, then `drop` once they are let go, and the paths below.
+#[cfg(feature = "test-driver")]
+fn play(app: &App) {
+    let Some(file) = std::env::var_os("INKEEPER_DRAG") else {
+        return;
+    };
+    let weak = app.as_weak();
+    let (timer, mut is_above) = (Timer::default(), false);
+    timer.start(TimerMode::Repeated, Duration::from_millis(40), move || {
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        let mut lines = said.lines();
+        let mut words = lines.next().unwrap_or_default().split(' ');
+        let mut number = || words.next()?.parse::<f32>().ok();
+        let (Some(x), Some(y), Some(app)) = (number(), number(), weak.upgrade()) else {
+            if std::mem::take(&mut is_above) {
+                with_shell(|shell| shell.drag_ended());
+            }
+            return;
+        };
+        is_above = true;
+        let id = app.invoke_drag_at(x, y).max(0) as u32;
+        with_shell(|shell| shell.drag_over(id));
+        if words.next() == Some("drop") {
+            is_above = false;
+            let _ = std::fs::remove_file(&file);
+            with_shell(|shell| shell.drop_files(lines.map(PathBuf::from).collect()));
+        }
+    });
+    // It runs as long as the window.
+    std::mem::forget(timer);
 }
 
 #[cfg(windows)]
@@ -103,7 +138,7 @@ fn file_below(app: &App) -> u32 {
     };
     let scale = window.scale_factor();
     let (x, y) = ((x - place.x) as f32 / scale, (y - place.y) as f32 / scale);
-    app.invoke_file_at(x, y).max(0) as u32
+    app.invoke_drag_at(x, y).max(0) as u32
 }
 
 /// Where the pointer is on the screen, in pixels.

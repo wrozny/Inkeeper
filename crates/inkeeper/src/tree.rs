@@ -586,6 +586,12 @@ impl Tree {
         Some(if node.entry.folder { id } else { node.parent })
     }
 
+    pub fn is_closed(&self, id: u32) -> bool {
+        let inner = self.inner.borrow();
+        let node = inner.nodes.get(&id);
+        node.is_some_and(|node| node.entry.folder && !node.open)
+    }
+
     /// Opens a folder without reading it, for those who are about to do so anyway.
     pub fn open(&self, id: u32) {
         let opened = match self.inner.borrow_mut().nodes.get_mut(&id) {

@@ -2,7 +2,8 @@
 
 use super::Shell;
 use crate::{
-    ToastKind, WorkInfo, link,
+    ToastKind, ToastRow, WorkInfo, link,
+    toasts::first_lines,
     tree::{readable, size},
     with_shell,
     work::{Job, Outcome, Then},
@@ -16,7 +17,7 @@ use inkeeper_core::{
     remove,
     setups::minecraft::Failure as NotSetUp,
     transfer::{self, Progress},
-    upload,
+    upload::{self, Taken},
 };
 use slint::TimerMode;
 use std::{
@@ -92,7 +93,7 @@ impl Shell {
     }
 
     /// Copies files and folders of this computer into a folder.
-    pub fn upload_files(&mut self, id: u32, from: Vec<PathBuf>) {
+    pub fn upload_files(&mut self, id: u32, from: Vec<PathBuf>, taken: Taken) {
         self.tree.open(id);
         let Some((folder, _)) = self.tree.file(id) else {
             return;
@@ -106,6 +107,7 @@ impl Shell {
                 from,
                 folder: folder.clone(),
                 number: now + place as u64,
+                taken,
             });
         }
         self.next_job();
@@ -119,7 +121,7 @@ impl Shell {
         // The dialog of Windows cannot be driven by a test.
         #[cfg(feature = "test-driver")]
         if let Some(picks) = std::env::var_os("INKEEPER_PICKS").filter(|picks| !picks.is_empty()) {
-            return self.upload_files(id, std::env::split_paths(&picks).collect());
+            return self.bring(id, std::env::split_paths(&picks).collect(), false);
         }
         let dialog = rfd::FileDialog::new()
             .set_parent(&slint::ComponentHandle::window(&app).window_handle());
@@ -132,7 +134,7 @@ impl Shell {
             };
             if let Some(picked) = picked {
                 let _ = slint::invoke_from_event_loop(move || {
-                    with_shell(|shell| shell.upload_files(id, picked))
+                    with_shell(|shell| shell.bring(id, picked, false))
                 });
             }
         });
@@ -143,19 +145,29 @@ impl Shell {
         self.next_job();
     }
 
-    pub(super) fn try_again(&mut self) {
-        if let Some(job) = self.work.failed.take() {
-            self.start(job);
+    pub(super) fn try_again(&mut self, kind: ToastKind) {
+        for job in self.work.take_failed(kind) {
+            self.work.add(job);
         }
+        self.next_job();
+    }
+
+    /// Tells what went wrong and keeps the job for another attempt. Several of a kind share a message.
+    fn show_failed(&mut self, row: ToastRow, job: Job) {
+        let others = self.toasts.shows(row.kind);
+        self.work.keep_failed(row.kind, job, others);
+        self.toasts.pile(row);
     }
 
     pub fn cancel_work(&mut self) {
+        let stopped = self.work.stopped().map(|one| one.folder.clone());
         let cancelled = self.work.cancel();
         if let (
             Some(Job::Upload {
                 from,
                 folder,
                 number,
+                ..
             }),
             Some(connection),
         ) = (&cancelled, &self.connection)
@@ -167,6 +179,10 @@ impl Shell {
         if let Some(Job::Remove { .. }) = cancelled {
             self.refresh_files();
         }
+        // Players were there before the update.
+        if let Some(folder) = stopped {
+            self.restart_setup(folder);
+        }
         self.next_job();
     }
 
@@ -177,10 +193,15 @@ impl Shell {
                 Job::Pack { .. } => ToastKind::PackStopped,
                 Job::Install { .. } => ToastKind::InstallStopped,
                 Job::SetUp { .. } | Job::AddMod { .. } => ToastKind::SetupStopped,
+                Job::Update { .. } => ToastKind::UpdateStopped,
                 _ => ToastKind::ExtractStopped,
             };
-            self.toasts.show(kind, readable(&job.path()));
-            self.work.failed = Some(job);
+            let row = ToastRow {
+                kind,
+                detail: readable(&job.path()).into(),
+                ..Default::default()
+            };
+            self.show_failed(row, job);
         }
         self.show_work();
     }
@@ -220,17 +241,25 @@ impl Shell {
                 self.installed(result, job);
                 return self.next_job();
             }
-            Outcome::SetUp(Err(NotSetUp::ToolMissing(tool))) => {
+            Outcome::SetUp(Err(NotSetUp::ToolMissing(tool)))
+            | Outcome::Updated(Err(NotSetUp::ToolMissing(tool))) => {
                 self.ask_install(tool, Then::Work(job));
                 return self.next_job();
             }
             outcome => outcome,
         };
         let path = readable(&job.path());
-        let sets_up = matches!(outcome, Outcome::SetUp(_) | Outcome::ModAdded(_));
+        let sets_up = matches!(
+            outcome,
+            Outcome::SetUp(_) | Outcome::Updated(_) | Outcome::ModAdded(_)
+        );
         if !matches!(outcome, Outcome::Downloaded(_)) {
             self.refresh_files();
         }
+        let mut count = match &outcome {
+            Outcome::Removed(Err(remove::Failure::Left { count, .. })) => *count,
+            _ => 0,
+        };
         let message = match outcome {
             Outcome::Downloaded(Ok(copied)) => {
                 let shown = key_files::shown_path(&copied.path);
@@ -242,9 +271,15 @@ impl Shell {
             }
             // What is new or gone shows in the tree.
             Outcome::Uploaded(Ok(sent)) => {
-                (sent.skipped > 0).then(|| (ToastKind::UploadedPartly, sent.skipped.to_string()))
+                count = sent.skipped.len();
+                let names = first_lines(&sent.skipped.join("\n"));
+                (count > 0).then_some((ToastKind::UploadedPartly, names))
             }
-            Outcome::Removed(Ok(())) | Outcome::Extracted(Ok(_)) => None,
+            Outcome::Extracted(Ok(_)) => None,
+            Outcome::Removed(Ok(())) => {
+                self.text_is_gone(&job.path());
+                None
+            }
             Outcome::Packed(Ok(packed)) => {
                 (packed.skipped > 0).then(|| (ToastKind::PackedPartly, packed.skipped.to_string()))
             }
@@ -256,12 +291,29 @@ impl Shell {
             Outcome::SetUp(Ok(made)) => Some((ToastKind::SetupDone, made.about.name)),
             Outcome::ModAdded(Ok(files)) if files.is_empty() => Some((ToastKind::ModThere, path)),
             Outcome::ModAdded(Ok(files)) => Some((ToastKind::ModsAdded, files.join("\n"))),
-            Outcome::SetUp(Err(failure)) | Outcome::ModAdded(Err(failure)) => {
-                Some(not_set_up(failure, path))
+            Outcome::Updated(Ok(updated)) => {
+                if let Some(reason) = updated.failed_start {
+                    self.toasts.show(ToastKind::SwitchFailed, reason);
+                }
+                if !updated.kept.is_empty() {
+                    let files = first_lines(&updated.kept.join("\n"));
+                    self.toasts.show(ToastKind::UpdateKept, files);
+                }
+                Some((ToastKind::SetupUpdated, updated.backup))
             }
+            Outcome::SetUp(Err(failure))
+            | Outcome::Updated(Err(failure))
+            | Outcome::ModAdded(Err(failure)) => Some(not_set_up(failure, path)),
             Outcome::Installed(_) => unreachable!("done above"),
         };
         if let Some((kind, detail)) = message {
+            let row = ToastRow {
+                kind,
+                detail: detail.into(),
+                count: count as i32,
+                updating: matches!(job, Job::Update { .. }),
+                ..Default::default()
+            };
             if !matches!(
                 kind,
                 ToastKind::Downloaded
@@ -269,12 +321,16 @@ impl Shell {
                     | ToastKind::UploadedPartly
                     | ToastKind::PackedPartly
                     | ToastKind::SetupDone
+                    | ToastKind::SetupUpdated
                     | ToastKind::ModThere
                     | ToastKind::ModsAdded
             ) {
-                self.work.failed = Some(job);
+                self.show_failed(row, job);
+            } else if kind == ToastKind::UploadedPartly {
+                self.toasts.pile(row);
+            } else {
+                self.toasts.add(row);
             }
-            self.toasts.show(kind, detail);
         }
         if sets_up {
             self.look_at_setups();
@@ -337,7 +393,10 @@ fn not_uploaded(failure: upload::Failure, job: &Job, path: String) -> Message {
         _ => String::new(),
     };
     match failure {
-        Failure::Server(Problem::Denied) => (ToastKind::UploadDenied, folder),
+        Failure::Server(Problem::Denied) => {
+            let name = readable(&job.name());
+            (ToastKind::UploadDenied, format!("{folder}\n{name}"))
+        }
         Failure::Server(Problem::Missing) => (ToastKind::UploadMissing, folder),
         Failure::DiskFull => (ToastKind::ServerFull, path),
         Failure::Server(Problem::Other(reason) | Problem::Gone(reason))

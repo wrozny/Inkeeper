@@ -1,7 +1,7 @@
 //! Copies files and whole folders from this computer to a server.
 //!
-//! As in the other direction everything gets its own name at the very end, and nothing that exists
-//! is ever replaced.
+//! As in the other direction everything gets its own name at the very end. Nothing that exists is
+//! replaced, unless the user has said so.
 
 use crate::{
     files::{self, Entry, Files, Problem},
@@ -11,6 +11,7 @@ use crate::{
 use futures_util::stream::{self, FuturesUnordered, StreamExt};
 use russh_sftp::protocol::SftpHandle;
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -20,12 +21,26 @@ use tokio::task::block_in_place;
 
 const PARTS: usize = 32;
 const FILES: usize = 4;
+/// How many questions and short orders are on their way at once.
+const AT_ONCE: usize = 16;
+
+/// What happens when the server has something with the same name.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Taken {
+    /// The new one gets a number.
+    #[default]
+    KeepBoth,
+    /// A file takes the place of a file. Of a folder only the files that are in both are replaced. A
+    /// file and a folder never replace each other.
+    Replace,
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Sent {
     pub path: Vec<u8>,
-    /// Files in a folder that could not be read, and links to other folders.
-    pub skipped: usize,
+    /// What is missing in a folder: files that could not be read here or replaced there, and links to
+    /// other folders. Each with its way from the folder on.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,9 +62,24 @@ pub(crate) fn unreadable(error: io::Error) -> Failure {
     Failure::Unreadable(error.to_string())
 }
 
-fn name(from: &Path) -> Vec<u8> {
+/// The name something of this computer gets on the server.
+pub fn name(from: &Path) -> Vec<u8> {
+    shown_name(from).into_bytes()
+}
+
+pub(crate) fn shown_name(from: &Path) -> String {
     let name = from.file_name().unwrap_or(from.as_os_str());
-    name.to_string_lossy().into_owned().into_bytes()
+    name.to_string_lossy().into_owned()
+}
+
+/// Which of these names a folder has already.
+pub async fn taken(files: &Files, folder: &[u8], names: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let questions = stream::iter(names).map(|name| async move {
+        let there = files.is_folder_itself(&files::join(folder, &name)).await;
+        there.is_ok().then_some(name)
+    });
+    let answers = questions.buffered(AT_ONCE);
+    answers.filter_map(async |name| name).collect().await
 }
 
 /// The name under which an upload is on its way. The same `number` gives the same one, so that a
@@ -91,22 +121,30 @@ pub async fn upload(
     from: &Path,
     folder: &[u8],
     number: u64,
+    taken: Taken,
     progress: &Progress,
 ) -> Result<Sent, Failure> {
     let about = fs::metadata(from).map_err(unreadable)?;
     let draft = draft(from, folder, number);
     discard(files, &draft).await?;
     let sent = async {
-        let skipped = if about.is_dir() {
+        let mut skipped = if about.is_dir() {
             files.make_folder(&draft).await?;
             upload_folder(files, from, &draft, progress).await?
         } else {
             progress.total.store(about.len(), Ordering::Relaxed);
             let file = File::open(from).map_err(unreadable)?;
             copy(files, file, &draft, progress).await?;
-            0
+            Vec::new()
         };
-        let path = settle(files, &draft, folder, &name(from), !about.is_dir()).await?;
+        let name = name(from);
+        let path = match taken {
+            Taken::KeepBoth => settle(files, &draft, folder, &name, !about.is_dir()).await?,
+            Taken::Replace => {
+                let is_file = !about.is_dir();
+                put_over(files, &draft, folder, &name, is_file, &mut skipped).await?
+            }
+        };
         Ok(Sent { path, skipped })
     };
     let sent = sent.await;
@@ -171,54 +209,174 @@ async fn settle(
     }
 }
 
-/// Fills a folder on the server and tells how much had to be left out.
+/// Gives the draft its name, in the place of what has it now.
+pub(crate) async fn put_over(
+    files: &Files,
+    draft: &[u8],
+    folder: &[u8],
+    name: &[u8],
+    is_file: bool,
+    skipped: &mut Vec<String>,
+) -> Result<Vec<u8>, Problem> {
+    let path = files::join(folder, name);
+    match files.folder_and_rights(&path).await {
+        Ok((is_folder, rights)) if is_folder != is_file => {
+            if is_file {
+                replace(files, draft, &path, rights).await?;
+            } else {
+                let shown = String::from_utf8_lossy(name).into_owned();
+                merge(files, draft, &path, shown, skipped).await?;
+                // Everything is where it belongs, whether this works or not.
+                let _ = discard(files, draft).await;
+            }
+            Ok(path)
+        }
+        Ok(_) | Err(Problem::Missing) => settle(files, draft, folder, name, is_file).await,
+        Err(problem) => Err(problem),
+    }
+}
+
+/// Puts a file in the place of another one, which hands on its rights. A link stays, and what it
+/// leads to is replaced.
+async fn replace(
+    files: &Files,
+    from: &[u8],
+    to: &[u8],
+    rights: Option<u32>,
+) -> Result<(), Problem> {
+    let to = files.real_path(to).await?;
+    if let Some(rights) = rights {
+        // Not every file system knows them.
+        if let Err(Problem::Gone(reason)) = files.set_rights(from, rights).await {
+            return Err(Problem::Gone(reason));
+        }
+    }
+    files.rename_over(from, &to).await
+}
+
+/// Moves what is in a folder into another one that is there already.
+async fn merge(
+    files: &Files,
+    from: &[u8],
+    to: &[u8],
+    shown: String,
+    skipped: &mut Vec<String>,
+) -> Result<(), Problem> {
+    let mut folders = vec![(from.to_vec(), to.to_vec(), shown)];
+    while let Some((from, to, shown)) = folders.pop() {
+        let there = match files.list(&to).await {
+            Ok(entries) => entries,
+            Err(Problem::Gone(reason)) => return Err(Problem::Gone(reason)),
+            Err(_) => {
+                skipped.push(shown);
+                continue;
+            }
+        };
+        let is_folder: HashMap<Vec<u8>, bool> = (there.into_iter())
+            .map(|entry| (entry.name, entry.folder))
+            .collect();
+        let mut moves = stream::iter(files.list_itself(&from).await?)
+            .map(|entry| {
+                let (from, to) = (&from, &to);
+                let there = is_folder.get(&entry.name).copied();
+                async move {
+                    let path = files::join(from, &entry.name);
+                    if there == Some(true) && entry.folder {
+                        return (entry.name, Ok(true));
+                    }
+                    let moved = put_over_one(files, &path, to, &entry, there).await;
+                    (entry.name, moved.map(|()| false))
+                }
+            })
+            .buffer_unordered(AT_ONCE);
+        while let Some((name, moved)) = moves.next().await {
+            let inner = format!("{shown}/{}", String::from_utf8_lossy(&name));
+            match moved {
+                Ok(false) => {}
+                Ok(true) => {
+                    folders.push((files::join(&from, &name), files::join(&to, &name), inner));
+                }
+                Err(Problem::Gone(reason)) => return Err(Problem::Gone(reason)),
+                Err(_) => skipped.push(inner),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves a file or a folder into another folder, over a file with the same name.
+async fn put_over_one(
+    files: &Files,
+    from: &[u8],
+    folder: &[u8],
+    entry: &Entry,
+    there: Option<bool>,
+) -> Result<(), Problem> {
+    let to = files::join(folder, &entry.name);
+    match there {
+        None => files.rename(from, &to).await,
+        Some(false) if !entry.folder => {
+            let rights = files.folder_and_rights(&to).await;
+            replace(files, from, &to, rights.ok().and_then(|about| about.1)).await
+        }
+        Some(_) => settle(files, from, folder, &entry.name, !entry.folder)
+            .await
+            .map(drop),
+    }
+}
+
+/// Fills a folder on the server and tells what had to be left out.
 async fn upload_folder(
     files: &Files,
     from: &Path,
     to: &[u8],
     progress: &Progress,
-) -> Result<usize, Failure> {
-    let (mut jobs, mut skipped, mut size) = (Vec::new(), 0, 0);
-    let mut folders = vec![(from.to_owned(), to.to_owned())];
-    while let Some((from, to)) = folders.pop() {
+) -> Result<Vec<String>, Failure> {
+    let (mut jobs, mut skipped, mut size) = (Vec::new(), Vec::new(), 0);
+    let mut folders = vec![(from.to_owned(), to.to_owned(), shown_name(from))];
+    while let Some((from, to, shown)) = folders.pop() {
         let entries = match block_in_place(|| fs::read_dir(&from)) {
             Ok(entries) => entries,
-            Err(error) if folders.is_empty() && jobs.is_empty() && size == 0 && skipped == 0 => {
+            Err(error) if folders.is_empty() && jobs.is_empty() && skipped.is_empty() => {
                 return Err(unreadable(error));
             }
             Err(_) => {
-                skipped += 1;
+                skipped.push(shown);
                 continue;
             }
         };
         for entry in entries.flatten() {
             let (path, inner) = (entry.path(), files::join(&to, &name(&entry.path())));
+            let shown = format!("{shown}/{}", shown_name(&path));
             let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             match fs::metadata(&path) {
                 // Links to folders could lead round in circles.
                 Ok(about) if about.is_dir() && !link => {
                     files.make_folder(&inner).await?;
-                    folders.push((path, inner));
+                    folders.push((path, inner, shown));
                 }
                 Ok(about) if about.is_file() => {
                     size += about.len();
-                    jobs.push((path, inner));
+                    jobs.push((path, inner, shown));
                 }
-                _ => skipped += 1,
+                _ => skipped.push(shown),
             }
         }
     }
     progress.total.store(size, Ordering::Relaxed);
 
     let mut copies = stream::iter(jobs)
-        .map(|(from, to): (PathBuf, Vec<u8>)| async move {
-            let file = File::open(from).map_err(unreadable)?;
-            copy(files, file, &to, progress).await
+        .map(|(from, to, shown): (PathBuf, Vec<u8>, String)| async move {
+            let sent = async {
+                let file = File::open(from).map_err(unreadable)?;
+                copy(files, file, &to, progress).await
+            };
+            (shown, sent.await)
         })
         .buffer_unordered(FILES);
-    while let Some(result) = copies.next().await {
+    while let Some((shown, result)) = copies.next().await {
         match result {
-            Err(Failure::Unreadable(_)) => skipped += 1,
+            Err(Failure::Unreadable(_)) => skipped.push(shown),
             result => result?,
         }
     }

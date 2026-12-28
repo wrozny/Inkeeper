@@ -120,6 +120,33 @@ impl Files {
         Ok(())
     }
 
+    /// Gives a file its name also when another one has it, which is gone then.
+    pub(crate) async fn rename_over(&self, from: &[u8], to: &[u8]) -> Result<(), Problem> {
+        match self.sftp.posix_rename(from, to).await {
+            Err(Error::Status(status)) if status.status_code == StatusCode::OpUnsupported => {
+                self.remove(to).await?;
+                self.rename(from, to).await
+            }
+            result => Ok(result.map(drop)?),
+        }
+    }
+
+    /// Whether a path leads to a folder, and who may do what with it.
+    pub(crate) async fn folder_and_rights(
+        &self,
+        path: &[u8],
+    ) -> Result<(bool, Option<u32>), Problem> {
+        let attributes = self.sftp.stat(path).await?.attrs;
+        Ok((attributes.is_dir(), attributes.permissions))
+    }
+
+    pub(crate) async fn set_rights(&self, path: &[u8], rights: u32) -> Result<(), Problem> {
+        let mut attributes = FileAttributes::empty();
+        attributes.permissions = Some(rights & 0o7777);
+        self.sftp.setstat(path, attributes).await?;
+        Ok(())
+    }
+
     /// Whether this is a folder and no link to one. An error when there is nothing.
     pub(crate) async fn is_folder_itself(&self, path: &[u8]) -> Result<bool, Problem> {
         Ok(self.sftp.lstat(path).await?.attrs.is_dir())

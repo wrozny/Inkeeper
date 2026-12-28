@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
-import { Icon, IconButton, Label, Muted, Pressable, TextButton } from "controls.slint";
+import { Icon, IconButton, Label, Muted, Pressable, Prose, TextButton } from "controls.slint";
 import { Menu, MenuItem, MenuSeparator } from "menu.slint";
+import { Dialog } from "dialog.slint";
 import { State, Actions, Link, TerminalTab } from "state.slint";
 
 component TabButton inherits Pressable {
@@ -36,6 +37,7 @@ component TabButton inherits Pressable {
 }
 
 component Screen inherits Rectangle {
+    out property <bool> has-focus: keys.has-focus;
     property <length> cell: measure.preferred-width / 20;
     property <length> line: 18px;
     property <int> columns: max(2, floor((root.width - 26px) / root.cell));
@@ -147,6 +149,15 @@ component Screen inherits Rectangle {
                     menu.show();
                 }
             }
+            // Beyond its ends a selection goes on into what is out of sight.
+            Timer {
+                interval: 50ms;
+                running: touch.pressed && (touch.at-line < 0 || touch.at-line >= root.lines);
+                triggered => {
+                    Actions.scroll-terminal(touch.at-line < 0 ? 1 : -1);
+                    Actions.select-in-terminal(touch.at-column, touch.at-line, 0);
+                }
+            }
             moved => {
                 if self.pressed {
                     self.clicks = 1;
@@ -246,6 +257,7 @@ export component TerminalPanel inherits Rectangle {
         asked += 1;
     }
     private property <int> asked;
+    out property <bool> has-focus;
     background: Theme.panel;
 
     VerticalLayout {
@@ -277,7 +289,7 @@ export component TerminalPanel inherits Rectangle {
                                 Actions.open-terminal(tab.id);
                                 root.take-focus();
                             }
-                            closed => { Actions.close-terminal(tab.id); }
+                            closed => { Actions.leave-terminal(tab.id); }
                         }
                     }
                 }
@@ -307,6 +319,7 @@ export component TerminalPanel inherits Rectangle {
             if State.terminal != 0: Screen {
                 property <int> asked: root.asked;
                 changed asked => { self.start(); }
+                changed has-focus => { root.has-focus = self.has-focus; }
             }
             if State.terminal == 0: VerticalLayout {
                 alignment: center;
@@ -341,6 +354,68 @@ export component TerminalPanel inherits Rectangle {
             border-width: 1px;
             border-color: Theme.border;
             ended := Muted { text: @tr("Ended with the connection"); }
+        }
+    }
+}
+
+// Lines that the shell would run without waiting for Enter.
+export component PasteDialog inherits Dialog {
+    function paste() {
+        Actions.answer-paste(true);
+        root.close();
+    }
+    accepted => { root.paste(); }
+    title: @tr("Run {} lines?", State.paste-lines);
+    Prose {
+        accessible-label: root.title;
+        text: State.paste-text;
+        font-family: Theme.mono;
+        wrap: char-wrap;
+    }
+    Label {
+        text: @tr("The terminal does not wait for Enter here. Every line runs as soon as it is pasted.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Paste and run");
+            main: true;
+            clicked => { root.paste(); }
+        }
+    }
+}
+
+export component LeaveTerminalDialog inherits Dialog {
+    function leave() {
+        Actions.close-terminal(State.leaving);
+        root.close();
+    }
+    accepted => { root.leave(); }
+    card-width: 440px;
+    title: @tr("Close this terminal?");
+    Label {
+        text: State.running != "" ? @tr("“{}” is still running in it and will be ended.", State.running)
+            : @tr("A program is still running in it and will be ended.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Close terminal");
+            main: true;
+            danger: true;
+            clicked => { root.leave(); }
         }
     }
 }

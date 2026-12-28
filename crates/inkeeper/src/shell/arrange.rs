@@ -199,7 +199,7 @@ impl Shell {
                 },
                 name: readable(&name).into(),
                 packs: matches!(then, Then::Work(Job::Pack { .. })),
-                sets_up: matches!(then, Then::Work(Job::SetUp { .. })),
+                sets_up: matches!(then, Then::Work(Job::SetUp { .. } | Job::Update { .. })),
                 asks_password,
                 wrong,
             });

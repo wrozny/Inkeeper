@@ -5,7 +5,7 @@ use inkeeper_core::{
     files::Files,
     servers::{self, Access, Server},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 /// Connected to one server.
@@ -66,6 +66,22 @@ pub fn find(name: &str, access: Access) -> Result<Server, String> {
         return Err(format!("On {name} you may only read. {WHERE}"));
     }
     Ok(server.clone())
+}
+
+/// Waits until the user takes this permission away, and tells the agent so. What is going on ends then
+/// as well.
+pub async fn taken_away(id: u32, access: Access) -> String {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // A list that cannot be read right now is no answer.
+        if let Ok(all) = servers::peek()
+            && all.get(id).is_none_or(|server| server.agents < access)
+        {
+            return format!(
+                "The user has taken the permission away, so this was stopped halfway. {WHERE}"
+            );
+        }
+    }
 }
 
 pub fn shown(server: &Server) -> &str {

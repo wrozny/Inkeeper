@@ -1,6 +1,6 @@
 //! A shell of the user on the server, as a terminal shows it.
 
-use crate::connection::Connection;
+use crate::{command, connection::Connection};
 use russh::ChannelMsg;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -88,4 +88,24 @@ pub async fn run(
         },
     };
     result.map(|()| status)
+}
+
+/// All shells of a connection have the same parent, the process of the SSH server for it. Whoever has
+/// the keys of a terminal is in its foreground: the shell itself, or the program it has started.
+const PROGRAMS: &str = r#"ps -o tty=,pgid=,tpgid= --sort=start_time --ppid "$PPID" |
+while read -r tty own front; do
+    if [ "$tty" = '?' ]; then continue; fi
+    if [ "$own" = "$front" ]; then echo; else ps -o comm= -p "$front" || echo; fi
+done"#;
+
+/// The program that runs in each terminal of this connection, from the oldest terminal to the newest.
+/// It is empty where only the shell waits. None if the server cannot tell.
+pub async fn programs(connection: &Connection) -> Option<Vec<String>> {
+    let line = command::script(PROGRAMS, &[]);
+    let output = command::run(connection, &line, None, command::LIMIT).await;
+    let output = output
+        .ok()
+        .filter(|output| output.status == Some(0) && output.errors.is_empty())?;
+    let names = String::from_utf8_lossy(&output.out);
+    Some(names.lines().map(|name| name.trim().to_owned()).collect())
 }

@@ -5,9 +5,10 @@ use super::Shell;
 use crate::{
     TerminalKey, TerminalPaint, TerminalTab, Theme,
     screen::{self, Colors, Held, Screen},
+    toasts::first_lines,
     with_shell,
 };
-use inkeeper_core::terminal::Size;
+use inkeeper_core::terminal::{self, Size};
 use slint::{ComponentHandle, Global, Model, ModelRc, VecModel};
 use std::{
     rc::Rc,
@@ -15,6 +16,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 struct Terminal {
@@ -28,6 +30,8 @@ pub struct Terminals {
     current: i32,
     last: i32,
     size: Size,
+    /// Lines that would run at once, until the user has agreed.
+    paste: String,
     lines: Rc<VecModel<crate::TerminalLine>>,
     /// What the lines were made of, to change only those that differ.
     drawn: Vec<Vec<crate::TerminalRun>>,
@@ -44,6 +48,7 @@ impl Default for Terminals {
                 columns: 80,
                 lines: 12,
             },
+            paste: String::new(),
             lines: Rc::default(),
             drawn: Vec::new(),
         }
@@ -110,6 +115,41 @@ impl Shell {
         self.on_screen(|_| {});
         self.fit_terminal();
         self.show_terminals();
+    }
+
+    /// Closes it, but asks before if that ends a program.
+    pub fn leave_terminal(&mut self, id: i32) {
+        let list = &self.terminals.list;
+        let running = |terminal: &&Terminal| !terminal.ended;
+        let place = list.iter().filter(running).position(|one| one.id == id);
+        let (Some(place), Some(connection)) = (place, self.connection.clone()) else {
+            return self.close_terminal(id);
+        };
+        let all = list.iter().filter(running).count();
+        let question = async move {
+            let programs = terminal::programs(&connection);
+            tokio::time::timeout(Duration::from_secs(2), programs).await
+        };
+        self.link.ask(question, move |shell, programs| {
+            let known = programs.ok().flatten().filter(|names| names.len() == all);
+            let list = &shell.terminals.list;
+            let is_full = || {
+                let mut terminals = list.iter().filter(|one| one.id == id);
+                terminals.any(|one| one.screen.lock().unwrap().is_full())
+            };
+            let program = match known {
+                Some(mut names) => Some(names.swap_remove(place)).filter(|name| !name.is_empty()),
+                None => is_full().then(String::new),
+            };
+            match program {
+                Some(program) => shell.state(|state| {
+                    state.set_running(program.into());
+                    state.set_leaving(id);
+                    state.set_asks_leave(state.get_asks_leave() + 1);
+                }),
+                None => shell.close_terminal(id),
+            }
+        });
     }
 
     pub fn close_terminal(&mut self, id: i32) {
@@ -192,8 +232,30 @@ impl Shell {
     }
 
     pub fn paste_in_terminal(&mut self, text: &str) {
-        self.on_screen(|screen| screen.paste(text));
+        let mut asks = false;
+        self.on_screen(|screen| {
+            asks = screen.would_run(text);
+            if !asks {
+                screen.paste(text);
+            }
+        });
+        if asks {
+            text.clone_into(&mut self.terminals.paste);
+            self.state(|state| {
+                state.set_paste_lines(text.trim_end().lines().count() as i32);
+                state.set_paste_text(first_lines(text.trim_end()).into());
+                state.set_asks_paste(state.get_asks_paste() + 1);
+            });
+        }
         self.draw_terminal();
+    }
+
+    pub fn answer_paste(&mut self, yes: bool) {
+        let text = std::mem::take(&mut self.terminals.paste);
+        if yes {
+            self.on_screen(|screen| screen.paste(&text));
+            self.draw_terminal();
+        }
     }
 
     pub fn scroll_terminal(&mut self, lines: i32) {

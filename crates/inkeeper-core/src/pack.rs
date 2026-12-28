@@ -8,7 +8,7 @@ use crate::{
     files::{self, Entry, Files, Problem},
     stream,
     transfer::{self, Copied, Progress, local_name},
-    upload::{self, Sent, upload},
+    upload::{self, Sent, Taken, shown_name, upload},
 };
 use std::{
     fs::{self, File},
@@ -397,23 +397,45 @@ pub async fn upload_packed(
     from: &Path,
     folder: &[u8],
     number: u64,
+    taken: Taken,
     progress: &Progress,
 ) -> Result<Sent, upload::Failure> {
     if !from.is_dir() || !extract::can_unzip(connection).await {
-        return upload(files, from, folder, number, progress).await;
+        return upload(files, from, folder, number, taken, progress).await;
     }
     let (temporary, file) = Temporary::new().map_err(upload::unreadable)?;
-    let skipped = zip_here(from, file).await.map_err(upload::unreadable)?;
+    let mut skipped = zip_here(from, file).await.map_err(upload::unreadable)?;
     let draft = upload::draft(from, folder, number);
     upload::discard(files, &draft).await?;
-    let unpacked = match upload::send(files, &temporary.0, folder, &draft, progress).await {
-        Ok(()) => extract::extract_zip(connection, &draft, folder).await,
+    // To replace files it is unpacked beside them first.
+    let replaces = taken == Taken::Replace;
+    let (zip, place) = if replaces {
+        files.make_folder(&draft).await?;
+        (files::join(&draft, b"zip"), draft.as_slice())
+    } else {
+        (draft.clone(), folder)
+    };
+    let unpacked = match upload::send(files, &temporary.0, folder, &zip, progress).await {
+        Ok(()) => extract::extract_zip(connection, &zip, place).await,
         Err(failure) => {
             let _ = upload::discard(files, &draft).await;
             return Err(failure);
         }
     };
+    let mut settled = Ok(());
+    let unpacked = match unpacked {
+        Ok(path) if replaces => {
+            let name = upload::name(from);
+            let put = upload::put_over(files, &path, folder, &name, false, &mut skipped);
+            Ok(put.await.unwrap_or_else(|problem| {
+                settled = Err(problem);
+                Vec::new()
+            }))
+        }
+        unpacked => unpacked,
+    };
     let _ = upload::discard(files, &draft).await;
+    settled?;
     match unpacked {
         Ok(path) => Ok(Sent { path, skipped }),
         Err(extract::Failure::Denied) => Err(Problem::Denied.into()),
@@ -422,30 +444,26 @@ pub async fn upload_packed(
         // The programs differ, so the slow way may still work.
         Err(_) => {
             progress.done.store(0, Ordering::Relaxed);
-            upload(files, from, folder, number, progress).await
+            upload(files, from, folder, number, taken, progress).await
         }
     }
 }
 
-/// Packs a folder of this computer and tells how much had to be left out.
-async fn zip_here(from: &Path, to: File) -> io::Result<usize> {
-    let name = |path: &Path| {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        name.to_string_lossy().into_owned()
-    };
+/// Packs a folder of this computer and tells what had to be left out.
+async fn zip_here(from: &Path, to: File) -> io::Result<Vec<String>> {
     let modified = |about: &fs::Metadata| {
         let time = about.modified().ok()?;
         let time = time.duration_since(std::time::UNIX_EPOCH).ok()?;
         u32::try_from(time.as_secs()).ok()
     };
     let mut zip = ZipWriter::new(io::BufWriter::new(to));
-    let (mut skipped, mut first) = (0, true);
-    let mut folders = vec![(from.to_owned(), name(from))];
+    let (mut skipped, mut first) = (Vec::new(), true);
+    let mut folders = vec![(from.to_owned(), shown_name(from))];
     while let Some((folder, place)) = folders.pop() {
         let entries = match fs::read_dir(&folder) {
             Err(error) if first => return Err(error),
             Err(_) => {
-                skipped += 1;
+                skipped.push(place);
                 continue;
             }
             Ok(entries) => entries,
@@ -455,7 +473,7 @@ async fn zip_here(from: &Path, to: File) -> io::Result<usize> {
         zip.add_directory(place.as_str(), options(time, 0))?;
         for entry in entries.flatten() {
             let path = entry.path();
-            let inner = format!("{place}/{}", name(&path));
+            let inner = format!("{place}/{}", shown_name(&path));
             let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             match fs::metadata(&path) {
                 // Links to folders could lead round in circles.
@@ -465,9 +483,9 @@ async fn zip_here(from: &Path, to: File) -> io::Result<usize> {
                         zip.start_file(inner, options(modified(&about), about.len()))?;
                         io::copy(&mut file, &mut zip).map(drop)
                     })?,
-                    Err(_) => skipped += 1,
+                    Err(_) => skipped.push(inner),
                 },
-                _ => skipped += 1,
+                _ => skipped.push(inner),
             }
             // Here the user can cancel.
             tokio::task::yield_now().await;

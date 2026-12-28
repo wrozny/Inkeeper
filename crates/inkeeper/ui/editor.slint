@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Field, Heading, Icon, IconButton, Label, Muted, TextButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
-import { State, Actions, EditorInfo, Found, Link, SaveProblem } from "state.slint";
+import { State, Actions, EditorInfo, Found, Link, SaveProblem, Undone } from "state.slint";
 
 // Why the text is not on the server yet, and what can be done about it.
 component SaveBar inherits Rectangle {
@@ -190,6 +190,7 @@ export component Editor inherits Rectangle {
     }
     function load() {
         input.text = State.editor-text;
+        Actions.start-history(input.text);
         input.set-selection-offsets(0, 0);
         scroll.content-x = 0;
         scroll.content-y = 0;
@@ -199,6 +200,19 @@ export component Editor inherits Rectangle {
     }
     function compare() {
         State.editor-changed = input.text != State.editor-text;
+    }
+    function changed-by-user() {
+        Actions.note-change(input.text);
+        root.compare();
+    }
+    property <Undone> undone;
+    function undo(again: bool) {
+        root.undone = Actions.undo(again);
+        if root.undone.found {
+            input.text = root.undone.text;
+            input.set-selection-offsets(root.undone.at, root.undone.at);
+            root.compare();
+        }
     }
 
     property <int> id: State.editor.id;
@@ -216,6 +230,16 @@ export component Editor inherits Rectangle {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            if input.has-focus && event.modifiers.control && !event.modifiers.alt {
+                if event.text == "z" || event.text == "Z" {
+                    root.undo(event.modifiers.shift);
+                    return accept;
+                }
+                if event.text == "y" {
+                    root.undo(true);
+                    return accept;
+                }
+            }
             if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
                 if event.text == "s" {
                     root.save(false, false, "");
@@ -356,7 +380,7 @@ export component Editor inherits Rectangle {
                     accessible-role: text-input;
                     accessible-label: @tr("Content of {}", State.editor.name);
                     accessible-value: self.text;
-                    edited => { root.compare(); }
+                    edited => { root.changed-by-user(); }
                     key-pressed(event) => {
                         // Tab indents. Shift+Tab still leaves the text, so that the keyboard is not trapped.
                         if event.text == Key.Tab && !event.modifiers.control && !event.modifiers.shift {
@@ -364,7 +388,7 @@ export component Editor inherits Rectangle {
                             self.text = Actions.insert-tab(self.text, root.at,
                                 max(self.cursor-position-byte-offset, self.anchor-position-byte-offset));
                             self.set-selection-offsets(root.at + 1, root.at + 1);
-                            root.compare();
+                            root.changed-by-user();
                             return accept;
                         }
                         reject

@@ -4,4 +4,5 @@
 pub mod curseforge;
 pub mod minecraft;
 mod script;
+pub mod update;
 pub mod versions;

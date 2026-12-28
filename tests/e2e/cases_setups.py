@@ -7,9 +7,10 @@ import json
 import tarfile
 import threading
 import time
+import urllib.parse
 import zipfile
 
-from cases_window import PYTHON, SUDO_ANY, tool, with_files
+from cases_window import PYTHON, SUDO_ANY, connected, tool, with_files
 from harness import case
 
 KEY = "$2a$10$good.key/of-the-test"
@@ -19,7 +20,7 @@ case "$*" in
 *-version*) exit 0 ;;
 *--installServer*)
   mkdir -p libraries
-  printf '#!/bin/sh\\n# Forge\\njava @user_jvm_args.txt @libraries/unix_args.txt "$@"\\n' > run.sh
+  printf '#!/bin/sh\\n# Forge\\njava @user_jvm_args.txt @libraries/%s/unix_args.txt "$@"\\n' "$(cat .installer.jar)" > run.sh
   printf '# -Xmx4G\\n-Xmx4G\\n' > user_jvm_args.txt
   exit 0 ;;
 esac
@@ -59,7 +60,7 @@ class Web:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 self.rfile.read(int(self.headers.get("content-length", 0)))
-                path = self.path.lstrip("/")
+                path = urllib.parse.unquote(self.path.lstrip("/"))
                 key = self.headers.get("x-api-key")
                 web.asked.append((path, key))
                 content = web.pages.get(path.split("?")[0])
@@ -110,9 +111,10 @@ class Web:
             {"id": "1.8.9", "type": "release", "url": "https://dl.test/none"}]}
         self.pages["dl.test/1.20.1.json"] = {"javaVersion": {"majorVersion": 17}, "downloads": {"server": {
             "url": "https://dl.test/server.jar", "size": len(jar), "sha1": hashlib.sha1(jar).hexdigest()}}}
-        forge = "maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.13/forge-1.20.1-47.4.13-installer.jar"
-        self.pages[forge] = b"installer of forge"
-        self.pages[forge + ".sha1"] = hashlib.sha1(b"installer of forge").hexdigest().encode()
+        for version in ("47.4.13", "47.4.14"):
+            forge = f"maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-{version}/forge-1.20.1-{version}-installer.jar"
+            self.pages[forge] = version.encode()
+            self.pages[forge + ".sha1"] = hashlib.sha1(version.encode()).hexdigest().encode()
 
     def offer(self, project, number, name, content, needs=(), allowed=True):
         """A file of a project on CurseForge."""
@@ -239,13 +241,15 @@ def setups_curseforge(env):
     place = folder(env, "Big-Pack")
     window.wait(lambda: (place / "mods" / "jei-1.20.1.jar").read_bytes() == b"jei", 30)
     assert (place / "config" / "a b.toml").read_text() == "setting"
-    assert "@user_jvm_args.txt @libraries/unix_args.txt nogui" in (place / "start.sh").read_text()
+    assert "@user_jvm_args.txt @libraries/47.4.13/unix_args.txt nogui" in (place / "start.sh").read_text()
     assert "\n-Xmx" not in (place / "user_jvm_args.txt").read_text()
 
     web.offer(21, 210, "create-1.20.1.jar", b"create", needs=[11, 22])
     web.offer(22, 220, "flywheel-1.20.1.jar", b"flywheel")
     web.offer(31, 310, "shy-1.jar", b"shy", allowed=False)
     web.finds((21, "Create"), (31, "Shy"))
+    window.click("Mods…")
+    window.shows("jei-1.20.1.jar", "ListItem")
     window.click("Add mods…")
     window.click("Create", "ListItem")
     window.click("Add mod")
@@ -257,20 +261,63 @@ def setups_curseforge(env):
     names = sorted(path.name for path in (place / "mods").iterdir())
     assert names == ["create-1.20.1.jar", "flywheel-1.20.1.jar", "jei-1.20.1.jar"]
     assert json.loads((place / "inkeeper.json").read_text())["mods"] == [11, 21, 22]
+
+    # One is removed and comes back, first from beside the others and then from CurseForge.
+    window.click("Back")
+    window.type("Search installed mods", "CREATE")
+    window.hides("jei-1.20.1.jar", "ListItem")
+    window.click("Remove")
+    window.wait(lambda: (place / "mods-removed" / "create-1.20.1.jar").exists())
+    window.click("Put back")
+    window.wait(lambda: (place / "mods" / "create-1.20.1.jar").exists())
+    window.click("Remove")
+    window.wait(lambda: not (place / "mods" / "create-1.20.1.jar").exists())
+    window.click("Add mods…")
+    window.click("Create", "ListItem")
+    window.click("Add mod")
+    window.wait(lambda: (place / "mods" / "create-1.20.1.jar").exists(), 20)
+    window.wait(lambda: not list((place / "mods-removed").iterdir()))
+
+    # A newer version of the pack brings its mods, and those that were added stay.
+    listed = web.offer(11, 111, "jei-1.21.jar", b"jei 2")
+    web.pages[f"{api}/mods/files"] = {"data": [listed]}
+    web.offer(5, 51, "Big Pack 2.zip", pack)
+    there = web.pages.pop("edge.forgecdn.net/51/Big Pack 2.zip")
+    window.click("Back")
+    window.click("Back")
+    window.process.kill()
+    window = env.window(INKEEPER_WEB=web.address)
+    connected(window)
+    window.click("Addons")
+    window.click("Update…")
+    window.shows("Big Pack 2.zip")
+    window.click("Update")
+    window.wait(lambda: window.all("Not updated, all is as before"), 30)
+    web.pages["edge.forgecdn.net/51/Big Pack 2.zip"] = there
+    window.click("Try again")
+    window.wait(lambda: window.all("Updated"), 60)
+    assert (place / "mods" / "jei-1.21.jar").exists()
+    names = sorted(path.name for path in (place / "mods").iterdir())
+    assert names == ["create-1.20.1.jar", "flywheel-1.20.1.jar", "jei-1.21.jar"]
+    assert json.loads((place / "inkeeper.json").read_text())["mods"] == [11, 21, 22]
     for path in env.files.rglob("*"):
         assert not path.is_file() or KEY.encode() not in path.read_bytes(), path
 
 
-def offer_greg(web):
+def offer_greg(web, version="0.13.21", forge="47.4.13", **files):
     """The newest release of TerraFirmaGreg."""
-    pack = zipped(**{"Pack__mods__gregtech.jar": "gt", "Pack__server.properties": "level-type=tfc\\:overworld\nserver-port=1\n"})
-    web.pages["dl.test/x-serverpack.zip"] = pack
-    web.pages["dl.test/x-docker.yml"] = b'  environment:\n    VERSION: "1.20.1"\n    FORGE_VERSION: "47.4.13"\n'
-    release = {"tag_name": "0.13.21", "assets": [
-        {"name": "x-serverpack.zip", "size": len(pack), "browser_download_url": "https://dl.test/x-serverpack.zip",
+    files = files or {"mods__gregtech.jar": "gt"}
+    files["server.properties"] = "level-type=tfc\\:overworld\nserver-port=1\n"
+    pack = zipped(**{f"Pack__{name}": content for name, content in files.items()})
+    here = f"dl.test/{version}"
+    web.pages[f"{here}-serverpack.zip"] = pack
+    web.pages[f"{here}-docker.yml"] = f'  environment:\n    VERSION: "1.20.1"\n    FORGE_VERSION: "{forge}"\n'.encode()
+    release = {"tag_name": version, "assets": [
+        {"name": "x-serverpack.zip", "size": len(pack), "browser_download_url": f"https://{here}-serverpack.zip",
          "digest": "sha256:" + hashlib.sha256(pack).hexdigest()},
-        {"name": "x-docker.yml", "size": 1, "browser_download_url": "https://dl.test/x-docker.yml"}]}
-    web.pages["api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases/latest"] = release
+        {"name": "x-docker.yml", "size": 1, "browser_download_url": f"https://{here}-docker.yml"}]}
+    releases = "api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases"
+    web.pages[f"{releases}/latest"] = web.pages[f"{releases}/tags/{version}"] = release
     return release["assets"][0]
 
 
@@ -323,3 +370,115 @@ def setups_terrafirmagreg(env):
     settings = (place / "server.properties").read_text()
     assert "tfc" in settings and "server-port=25565" in settings and "server-port=1\n" not in settings
     assert all(key is None for _, key in web.asked)
+
+
+def update_greg(env, forget_list):
+    """Sets one up, changes much in it, lets it run and updates it. Returns its folder, that of the
+    backup and the window."""
+    web, window = prepared(env)
+    offer_greg(web, **{"mods__gregtech-1.jar": "gt", "mods__map-1.jar": "map", "mods__old-1.jar": "old",
+                       "config__mine.toml": "1", "config__both.toml": "1", "config__pack.toml": "1", "config__gone.toml": "1"})
+    new_server(window)
+    window.click("Set up")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    place = folder(env, "TerraFirmaGreg")
+    for name in ("mine", "both"):
+        (place / "config" / f"{name}.toml").write_text("changed")
+    (place / "config" / "gone.toml").unlink()
+    (place / "world").mkdir()
+    (place / "world" / "level.dat").write_text("the world")
+    (place / "mods" / "mine-1.jar").write_text("mine")
+    start = (place / "start.sh").read_text().replace("MEMORY=", "MEMORY=1")
+    (place / "start.sh").write_text(start, newline="\n")
+    if forget_list:
+        (place / ".inkeeper-files").unlink()
+    window.click("Mods…")
+    window.type("Search installed mods", "map")
+    window.click("Remove")
+    window.wait(lambda: (place / "mods-removed" / "map-1.jar").exists())
+    window.click("Back")
+    window.click("Start")
+    state = lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"]
+    window.wait(lambda: state() == "Running", 20)
+    assert not window.all("Update…"), "there is nothing newer"
+    window.process.kill()
+
+    offer_greg(web, "0.14.0", "47.4.14", **{
+        "mods__gregtech-2.jar": "gt 2", "mods__map-2.jar": "map 2", "config__mine.toml": "1",
+        "config__both.toml": "2", "config__pack.toml": "2", "config__gone.toml": "2", "config__new.toml": "2"})
+    window = env.window(INKEEPER_WEB=web.address)
+    connected(window)
+    window.click("Addons")
+    window.click("Update…")
+    window.shows("TerraFirmaGreg 0.14.0")
+    window.click("Update")
+    window.wait(lambda: (place / "mods" / "gregtech-2.jar").exists(), 40)
+    window.shows("Updated")
+    window.wait(lambda: state() == "Running", 20)
+    [backup] = (env.files / "minecraft" / "backups").iterdir()
+    return place, backup, window
+
+
+def check_update(place, backup, window):
+    config = {path.stem: path.read_text() for path in (place / "config").iterdir()}
+    assert config == {"mine": "changed", "both": "changed", "pack": "2", "new": "2"}, config
+    window.shows("Your changes were kept")
+    assert (place / "new-from-pack" / "config" / "both.toml").read_text() == "2"
+    assert [path.name for path in (place / "new-from-pack").iterdir()] == ["config"]
+    assert (place / "world" / "level.dat").read_text() == "the world"
+    mods = {path.name: path.read_text() for path in (place / "mods").iterdir()}
+    assert mods == {"gregtech-2.jar": "gt 2", "mine-1.jar": "mine"}, mods
+    assert [path.name for path in (place / "mods-removed").iterdir()] == ["map-2.jar"]
+    start = (place / "start.sh").read_text()
+    assert "MEMORY=1" in start and "@libraries/47.4.14/unix_args.txt nogui" in start and "47.4.13" not in start
+    assert "server-port=25565" in (place / "server.properties").read_text()
+    assert "@libraries/47.4.14/" in (place / "logs" / "console.log").read_text()
+    assert json.loads((place / "inkeeper.json").read_text())["pack"] == "TerraFirmaGreg 0.14.0"
+    # The backup is complete.
+    assert (backup / "mods" / "old-1.jar").exists() and (backup / "world" / "level.dat").exists()
+    assert "command stop" in (backup / "logs" / "console.log").read_text()
+    left = sorted(path.name for path in place.parent.iterdir())
+    assert left == ["TerraFirmaGreg", "backups"], left
+    window.click("Stop")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"] == "Off", 20)
+
+
+@case
+def setups_update(env):
+    """A newer version of the pack takes the place of its mods and settings. The world, mods that were
+    added, changed and deleted files stay as they are, a removed mod stays away, and the version before
+    is kept. A server that has run stops for it and runs again."""
+    check_update(*update_greg(env, False))
+
+
+@case
+def setups_update_old(env):
+    """The same for a server that was set up before Inkeeper noted what a pack has brought."""
+    check_update(*update_greg(env, True))
+
+
+@case
+def setups_update_cancelled(env):
+    """An update that fails or is cancelled leaves the server as it was."""
+    web, window = prepared(env)
+    offer_greg(web)
+    new_server(window)
+    window.click("Set up")
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.process.kill()
+    place = folder(env, "TerraFirmaGreg")
+    before = {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}
+    pack = offer_greg(web, "0.14.0")
+    right, pack["digest"] = pack["digest"], "sha256:" + "0" * 64
+    window = env.window(INKEEPER_WEB=web.address)
+    connected(window)
+    window.click("Addons")
+    window.click("Update…")
+    window.click("Update")
+    window.shows("Not updated, all is as before")
+    pack["digest"], web.slow = right, 30
+    window.click("Try again")
+    window.wait(lambda: sum(path.endswith("0.14.0-serverpack.zip") for path, _ in web.asked) == 2, 20)
+    window.click("Cancel")
+    window.wait(lambda: [path.name for path in place.parent.iterdir()] == ["TerraFirmaGreg"], 20)
+    assert before == {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}

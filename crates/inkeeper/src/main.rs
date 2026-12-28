@@ -6,6 +6,7 @@ mod drag_in;
 mod drag_out;
 #[cfg(windows)]
 mod explorer;
+mod history;
 mod language;
 mod link;
 mod screen;
@@ -16,7 +17,7 @@ mod work;
 
 use shell::Shell;
 use slint::{CloseRequestResponse, ComponentHandle};
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 slint::include_modules!();
 
@@ -47,6 +48,13 @@ fn main() -> Result<(), slint::PlatformError> {
     SHELL.set(Some(Shell::new(&app)));
     std::thread::spawn(inkeeper_core::pack::tidy_up);
     connect(&app);
+    // The shortcuts work before anything was clicked. Showing the window would take the focus again.
+    let weak = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(app) = weak.upgrade() {
+            app.invoke_take_focus();
+        }
+    });
     app.run()?;
     // Says goodbye to the server before the program ends.
     with_shell(Shell::close);
@@ -123,7 +131,7 @@ fn connect(app: &App) {
     actions.on_drag_within(|id, over| with_shell(|s| s.drag_within(id as u32, over as u32)));
     actions.on_drop_within(|id| with_shell(|s| s.drop_within(id as u32)));
     actions.on_drag_ended(|| with_shell(|s| s.drag_ended()));
-    actions.on_answer_drop(|yes, never| with_shell(|s| s.answer_drop(yes, never)));
+    actions.on_answer_drop(|answer, never| with_shell(|s| s.answer_drop(answer, never)));
     actions.on_choose_asking(|asks| with_shell(|s| s.choose_asking(asks)));
     actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
     #[cfg(windows)]
@@ -137,7 +145,7 @@ fn connect(app: &App) {
             // From now on the mouse belongs to Windows, so nobody else tells that the button is up.
             // Outside of everything, because it is no click.
             let app = app.clone();
-            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            slint::Timer::single_shot(Duration::ZERO, move || {
                 if let Some(app) = app.upgrade() {
                     let window = app.window();
                     let position = slint::LogicalPosition::new(-100., -100.);
@@ -154,6 +162,10 @@ fn connect(app: &App) {
 
     actions.on_look_at_setups(|| with_shell(Shell::look_at_setups));
     actions.on_switch_setup(|folder, on| with_shell(|s| s.switch_setup(&folder, on)));
+    actions.on_update_setup(|folder| with_shell(|s| s.update_setup(&folder)));
+    actions.on_look_at_mods(|folder| with_shell(|s| s.look_at_mods(&folder)));
+    actions.on_find_mods(|text| with_shell(|s| s.find_mods(&text)));
+    actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));
     actions.on_find_games(|kind| with_shell(|s| s.find_games(kind as usize)));
     actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
     actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
@@ -194,6 +206,19 @@ fn connect(app: &App) {
             _ => text,
         }
     });
+    let history = Rc::new(RefCell::new(history::History::default()));
+    let same = history.clone();
+    actions.on_start_history(move |text| same.borrow_mut().start(text));
+    let same = history.clone();
+    actions.on_note_change(move |text| same.borrow_mut().note(text));
+    actions.on_undo(move |again| {
+        let step = history.borrow_mut().step(again);
+        step.map_or(Undone::default(), |(text, at)| Undone {
+            found: true,
+            text,
+            at: at as i32,
+        })
+    });
     actions.on_count_lines(|text| text.matches('\n').count() as i32 + 1);
     actions.on_line_numbers(|first, count| {
         let numbers: String = (first..first + count)
@@ -204,7 +229,10 @@ fn connect(app: &App) {
 
     actions.on_new_terminal(|id| with_shell(|s| s.new_terminal(id as u32)));
     actions.on_open_terminal(|id| with_shell(|s| s.open_terminal(id)));
+    actions.on_leave_terminal(|id| with_shell(|s| s.leave_terminal(id)));
     actions.on_close_terminal(|id| with_shell(|s| s.close_terminal(id)));
+    actions.on_answer_paste(|yes| with_shell(|s| s.answer_paste(yes)));
+    actions.on_keep_sizes(|files, terminal| with_shell(|s| s.keep_sizes(files, terminal)));
     actions.on_resize_terminal(|columns, lines| with_shell(|s| s.resize_terminal(columns, lines)));
     actions.on_terminal_key(|key| with_shell(|s| s.terminal_key(key)));
     actions.on_paste_in_terminal(|text| with_shell(|s| s.paste_in_terminal(&text)));
