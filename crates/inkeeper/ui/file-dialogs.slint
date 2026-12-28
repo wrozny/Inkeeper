@@ -1,0 +1,281 @@
+// The questions about files that the menu, a drag or the server brings up.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CheckBox, Field, Icon, Label, Labeled, Muted, Prose, TextButton } from "controls.slint";
+import { Dialog } from "dialog.slint";
+import { State, Actions, ArchiveProblem, DropKind, FileKind, FileRow, NameKind, NameProblem } from "state.slint";
+
+export component RemoveFileDialog inherits Dialog {
+    in property <FileRow> file;
+    in property <string> path;
+    property <bool> several: State.file.count > 1;
+    title: root.several ? @tr("Delete all selected files ({})?", State.file.count)
+        : root.file.kind == FileKind.folder && !root.file.link ? @tr("Delete this folder?") : @tr("Delete this file?");
+    card-width: 440px;
+    if !root.several: Prose {
+        accessible-label: @tr("Path");
+        text: root.path;
+        wrap: char-wrap;
+        font-weight: 600;
+    }
+    Label {
+        text: root.several
+                ? @tr("They are deleted from the server, folders with everything in them. There is no recycle bin to get them back from.")
+            : root.file.link ? @tr("Only the link is deleted, not what it leads to.")
+            : root.file.kind == FileKind.folder
+                ? @tr("Everything in it is deleted from the server. There is no recycle bin to get it back from.")
+            : @tr("It is deleted from the server. There is no recycle bin to get it back from.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Delete");
+            main: true;
+            danger: true;
+            clicked => {
+                Actions.remove-files(root.file.id);
+                root.close();
+            }
+        }
+    }
+}
+
+// Before anything that was dragged is copied or moved.
+export component DropDialog inherits Dialog {
+    property <DropKind> kind: State.drop.kind;
+    property <bool> several: State.drop.count > 1;
+    function answer() {
+        Actions.answer-drop(true, never.checked);
+        root.close();
+    }
+    accepted => { root.answer(); }
+    init => { never.checked = false; }
+
+    title: root.kind == DropKind.upload
+            ? (root.several ? @tr("Upload all of these ({})?", State.drop.count) : @tr("Upload {}?", State.drop.name))
+        : root.kind == DropKind.move
+            ? (root.several ? @tr("Move all of these ({})?", State.drop.count) : @tr("Move {}?", State.drop.name))
+        : root.several ? @tr("Download all of these ({})?", State.drop.count) : @tr("Download {}?", State.drop.name);
+    card-width: 440px;
+    if State.drop.place != "": Labeled {
+        label: root.kind == DropKind.download ? @tr("To this computer") : @tr("Folder on the server");
+        Prose {
+            accessible-label: @tr("Path");
+            text: State.drop.place;
+            wrap: char-wrap;
+            font-weight: 600;
+        }
+    }
+    if root.kind == DropKind.hand-over: Label {
+        text: @tr("The program you have dropped it on gets a copy.");
+        wrap: word-wrap;
+    }
+    if State.drop.zip: Label {
+        text: @tr("A folder is packed and arrives as a zip.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            // The box lines up with the texts.
+            padding-left: -6px;
+            never := CheckBox { label: @tr("Do not ask again"); }
+        }
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: root.kind == DropKind.upload ? @tr("Upload")
+                : root.kind == DropKind.move ? @tr("Move")
+                : @tr("Download");
+            main: true;
+            clicked => { root.answer(); }
+        }
+    }
+}
+
+// Asks for a name, or for the folder an archive is unpacked to.
+export component NameDialog inherits Dialog {
+    in property <NameKind> kind;
+    in property <FileRow> file;
+    // The folder something is made in, or the one the archive is in.
+    in property <string> folder;
+    property <NameProblem> problem;
+    function use() {
+        root.problem = Actions.use-name(root.file.id, root.kind, field.text);
+        if root.problem == NameProblem.none {
+            root.close();
+        }
+    }
+    init => {
+        root.problem = NameProblem.none;
+        field.text = root.kind == NameKind.rename ? root.file.name
+            : root.kind == NameKind.unpack ? root.folder
+            : "";
+        field.focus();
+    }
+
+    title: root.kind == NameKind.rename ? @tr("Rename {}", root.file.name)
+        : root.kind == NameKind.unpack ? @tr("Unpack {}", root.file.name)
+        : root.kind == NameKind.new-folder ? @tr("New folder")
+        : @tr("New file");
+    card-width: 440px;
+    Labeled {
+        label: root.kind == NameKind.unpack ? @tr("Folder on the server") : @tr("Name");
+        problem: root.problem == NameProblem.missing ? @tr("Something has to be here.")
+            : root.problem == NameProblem.invalid ? @tr("A name cannot contain / and cannot be . or ..")
+            : "";
+        hint: root.kind == NameKind.unpack ? @tr("It is made if it does not exist yet. Nothing in it is replaced.") : "";
+        field := Field {
+            label: root.kind == NameKind.unpack ? @tr("Folder on the server") : @tr("Name");
+            invalid: root.problem != NameProblem.none;
+            accepted => { root.use(); }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: root.kind == NameKind.rename ? @tr("Rename")
+                : root.kind == NameKind.unpack ? @tr("Unpack")
+                : @tr("Create");
+            main: true;
+            clicked => { root.use(); }
+        }
+    }
+}
+
+// The server lacks a program for an archive.
+export component InstallDialog inherits Dialog {
+    property <bool> asks-password: State.install.asks-password;
+    function agree() {
+        if !root.asks-password || password.text != "" {
+            Actions.install-tool(password.text);
+            password.text = "";
+            root.close();
+        }
+    }
+    accepted => { root.agree(); }
+    init => {
+        password.text = "";
+        if root.asks-password {
+            password.focus();
+        }
+    }
+
+    title: @tr("Install {} on the server?", State.install.tool);
+    card-width: 460px;
+    Label {
+        text: State.install.packs ? @tr("The server has no program that can pack {}.", State.install.name)
+            : @tr("The server has no program that can open {}.", State.install.name);
+        wrap: word-wrap;
+    }
+    Label {
+        text: root.asks-password ? @tr("The server asks for the password of your user to install it.")
+            : @tr("It comes from the package sources of the server and is installed as administrator. Then the work goes on by itself.");
+        wrap: word-wrap;
+    }
+    // Kept as an element, so that it can take the focus.
+    Labeled {
+        visible: root.asks-password;
+        height: root.asks-password ? self.preferred-height : 0px;
+        label: @tr("Password on the server");
+        problem: State.install.wrong ? @tr("Wrong password.") : "";
+        password := Field {
+            label: @tr("Password on the server");
+            secret: true;
+            invalid: State.install.wrong;
+            accepted => { root.agree(); }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Cancel");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Install");
+            main: true;
+            clicked => { root.agree(); }
+        }
+    }
+}
+
+// What is in an archive, without unpacking it.
+export component ArchiveDialog inherits Dialog {
+    title: State.archive.name;
+    card-width: 560px;
+    card-height: 480px;
+    if State.archive.problem != ArchiveProblem.none: Label {
+        vertical-stretch: 1;
+        vertical-alignment: top;
+        text: State.archive.problem == ArchiveProblem.password
+                ? @tr("The archive is protected by a password. Open it in the terminal.")
+            : State.archive.problem == ArchiveProblem.denied ? @tr("No permission to read it.")
+            : @tr("It could not be read. It may be damaged. {}", State.archive.detail);
+        wrap: word-wrap;
+    }
+    if State.archive.problem == ArchiveProblem.none: Rectangle {
+        vertical-stretch: 1;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.field;
+        clip: true;
+        if State.archive.busy || State.archive-names.length == 0: Muted {
+            text: State.archive.busy ? @tr("Loading…") : @tr("Empty");
+        }
+        ListView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for name in State.archive-names: HorizontalLayout {
+                height: Theme.row;
+                padding-left: 10px;
+                padding-right: 18px;
+                spacing: 8px;
+                accessible-role: list-item;
+                accessible-label: name;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        source: Actions.is-folder-name(name) ? @image-url("icons/folder.svg") : @image-url("icons/file.svg");
+                    }
+                }
+                Label {
+                    horizontal-stretch: 1;
+                    text: name;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        Muted {
+            horizontal-stretch: 1;
+            text: State.archive-names.length > 0 ? @tr("Entries: {}", State.archive-names.length) : "";
+        }
+        TextButton {
+            label: @tr("Close");
+            clicked => { root.close(); }
+        }
+    }
+}

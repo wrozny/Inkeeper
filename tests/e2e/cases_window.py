@@ -1,13 +1,15 @@
 """Scenarios of the window."""
 
 import json
+import os
 import time
+import zipfile
 
 from harness import case, free_port
 
 
-def open_settings(window):
-    window.click("Inkeeper")
+def open_settings(window, server="Inkeeper"):
+    window.click(server)
     window.click("Settings…")
     return window.inside("Settings")
 
@@ -67,8 +69,8 @@ def window_settings_by_keyboard(env):
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.shows("Settings", "Groupbox")
-    # Close, the two tabs, then the language.
-    for _ in range(4):
+    # Close, the three tabs, then the language.
+    for _ in range(5):
         window.key(window.TAB)
     window.key(window.RETURN)
     window.shows("Polski", "Button")
@@ -322,11 +324,11 @@ def window_unreadable_servers(env):
     assert len(list(env.home.glob("servers.unreadable-*.json"))) == 1
 
 
-def with_files(env, delay=0):
+def with_files(env, delay=0, picks=""):
     """A window that is connected to a server whose files the scenario has prepared."""
     user_key, host_key, port = env.key("id_ed25519"), env.host_key(), free_port()
     server = env.server(port, host_key, user_key, delay)
-    window = env.window()
+    window = env.window(INKEEPER_PICKS=picks)
     fill(window, port)
     window.click("Connect")
     window.click("Trust and connect")
@@ -470,6 +472,8 @@ def window_download(env):
     window.hides("Downloaded")
     window.key(window.MENU)
     window.shows("Download", "Button")
+    # Below Edit.
+    window.key(window.DOWN)
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.wait(lambda: (here / "data (2).bin").read_bytes() == content)
@@ -509,6 +513,469 @@ def window_download_interrupted(env):
 
     download(window, "big.bin")
     download(window, "small.txt")
-    window.click("Cancel download")
+    window.click("Cancel")
     window.wait(lambda: (here / "small.txt").read_text() == "1")
     assert sorted(p.name for p in here.iterdir()) == ["big.bin", "small.txt"]
+
+
+def menu(window, name, choice):
+    window.click(name, "ListItem", button="Right")
+    window.click(choice)
+
+
+@case
+def window_remove(env):
+    """Deleting asks first, names what cannot go, and is not offered for folders the server needs."""
+    (env.files / "old" / "deep").mkdir(parents=True)
+    (env.files / "old" / "deep" / "a.txt").write_text("")
+    (env.files / "kept.txt").write_text("")
+    (env.files / "mixed").mkdir()
+    (env.files / "mixed" / "locked.txt").write_text("")
+    window, _, _ = with_files(env)
+    menu(window, "old", "Delete…")
+    asks = window.inside("Delete this folder?")
+    assert asks.value("Path") == "/home/ubuntu/old"
+    asks.click("Cancel")
+    window.hides("Delete this folder?", "Groupbox")
+    assert (env.files / "old").exists()
+    menu(window, "old", "Delete…")
+    window.inside("Delete this folder?").click("Delete")
+    window.hides("old", "ListItem")
+    assert not (env.files / "old").exists()
+
+    menu(window, "mixed", "Delete…")
+    window.inside("Delete this folder?").click("Delete")
+    window.shows("Not deleted")
+
+    # With the keyboard, as in every list of files.
+    window.click("kept.txt", "ListItem")
+    chosen(window, "kept.txt")
+    window.key("\x7f")
+    window.inside("Delete this file?").click("Delete")
+    window.hides("kept.txt", "ListItem")
+    window.click("/", "ListItem")
+    for name in ("/", "home", "/home/ubuntu"):
+        window.click(name, "ListItem", button="Right")
+        window.shows("Open terminal here", "Button")
+        assert not window.all("Delete…"), f"{name} can be deleted"
+        window.key(window.ESCAPE)
+        window.hides("Open terminal here", "Button")
+
+
+def archive(window, name, choice):
+    """Uses the submenu for archives."""
+    window.click(name, "ListItem", button="Right")
+    window.click("Archive")
+    window.click(choice)
+
+
+def python_for_windows(env):
+    if os.name == "nt":
+        tool(env, "python3", 'exec python "$@"')
+
+
+def tool(env, name, script):
+    """A program of the server that does what the scenario needs."""
+    folder = env.path / "server" / "bin"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(f"#!/bin/sh\n{script}\n", newline="\n")
+    (folder / name).chmod(0o755)
+    return folder / name
+
+
+@case
+def window_unpack(env):
+    """An archive is unpacked into its folder, into a new one or anywhere else. Nothing is replaced,
+    and a broken one leaves nothing but a message. Its content can be seen before."""
+    with zipfile.ZipFile(env.files / "site.zip", "w") as made:
+        made.writestr("site/index.html", "hello")
+        made.writestr("read me.txt", "read")
+    (env.files / "broken.zip").write_text("no archive")
+    (env.files / "plain.txt").write_text("")
+    python_for_windows(env)
+    window, _, _ = with_files(env)
+    archive(window, "site.zip", "Unpack here")
+    window.shows("read me.txt", "ListItem")
+    assert (env.files / "site" / "index.html").read_text() == "hello"
+    archive(window, "site.zip", "Unpack to /site/")
+    window.shows("site (2)", "ListItem")
+    assert (env.files / "site (2)" / "site" / "index.html").read_text() == "hello"
+
+    archive(window, "site.zip", "Unpack to…")
+    asks = window.inside("Unpack site.zip")
+    assert asks.value("Folder on the server", "TextInput") == "/home/ubuntu"
+    asks.type("Folder on the server", "~/other/deep")
+    window.key(window.RETURN)
+    window.wait(lambda: (env.files / "other" / "deep" / "read me.txt").read_text() == "read")
+    window.hides("Unpack site.zip", "Groupbox")
+
+    # The submenu with the keyboard, down to its last row.
+    window.click("site.zip", "ListItem")
+    window.key(window.MENU)
+    window.shows("Archive", "Button")
+    for key in (window.DOWN, window.DOWN, window.RIGHT, window.UP, window.RETURN):
+        window.key(key)
+    content = window.inside("site.zip")
+    content.shows("site/index.html", "ListItem")
+    content.click("Close")
+    window.hides("site/index.html", "ListItem")
+
+    before = sorted(path.name for path in env.files.iterdir())
+    archive(window, "broken.zip", "Unpack here")
+    window.shows("Not unpacked")
+    assert sorted(path.name for path in env.files.iterdir()) == before
+    window.click("plain.txt", "ListItem", button="Right")
+    window.shows("Edit", "Button")
+    window.click("Archive")
+    window.shows("Pack into .zip", "Button")
+    assert not window.all("Unpack here")
+    window.key(window.ESCAPE)
+    window.key(window.ESCAPE)
+    window.hides("Download", "Button")
+    window.click("site.zip", "ListItem", button="Right")
+    window.shows("Download", "Button")
+    assert not window.all("Edit"), "an archive is offered as a text"
+
+
+@case
+def window_install(env):
+    """A program that the server lacks is installed after a question, with the password that sudo asks
+    for, and then the archive is unpacked. The password is written nowhere."""
+    unrar = env.path / "server" / "bin" / "unrar"
+    # The computer of the test may have a real one.
+    missing = tool(env, "unrar", "echo unrar >&2; exit 90")
+    script = f'''printf '#!/bin/sh\\nfor last; do :; done; echo hi > "$last/from rar.txt"\\n' > "{unrar.as_posix()}"'''
+    tool(env, "apt-get", script)
+    tool(env, "id", "echo 1000")
+    tool(env, "sudo", SUDO_ANY)
+    (env.files / "old.rar").write_text("")
+    window, _, _ = with_files(env)
+    archive(window, "old.rar", "Unpack here")
+    window.inside("Install unrar on the server?").click("Cancel")
+    window.hides("Install unrar on the server?", "Groupbox")
+    assert "exit 90" in missing.read_text()
+    archive(window, "old.rar", "Unpack here")
+    window.inside("Install unrar on the server?").click("Install")
+    window.type("Password on the server", "wrong")
+    window.key(window.RETURN)
+    window.shows("Wrong password.")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    window.shows("from rar.txt", "ListItem")
+    assert (env.files / "from rar.txt").read_text() == "hi\n"
+    for path in env.home.rglob("*"):
+        assert not path.is_file() or b"sesame" not in path.read_bytes(), path
+
+
+@case
+def window_several(env):
+    """Several files are chosen with the mouse or the keyboard. Then the menu packs, downloads and
+    deletes all of them."""
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (env.files / name).write_text(name)
+    python_for_windows(env)
+    window, _, _ = with_files(env)
+    window.click("a.txt", "ListItem")
+    window.click("c.txt", "ListItem", modifiers={"control": True})
+    window.shows("Selected: 2")
+    archive(window, "c.txt", "Pack into .zip")
+    window.shows("ubuntu.zip", "ListItem")
+    with zipfile.ZipFile(env.files / "ubuntu.zip") as packed:
+        assert sorted(packed.namelist()) == ["a.txt", "c.txt"]
+    archive(window, "a.txt", "Pack into .tar.gz")
+    window.shows("ubuntu.tar.gz", "ListItem")
+    download(window, "a.txt")
+    here = env.path / "Downloads"
+    window.wait(lambda: sorted(path.name for path in here.iterdir()) == ["a.txt", "c.txt"])
+
+    # From b to d, then one without the others.
+    window.click("b.txt", "ListItem")
+    window.key(window.SHIFT, "Press")
+    window.key(window.DOWN)
+    window.key(window.DOWN)
+    window.key(window.SHIFT, "Release")
+    window.shows("Selected: 3")
+    window.click("c.txt", "ListItem", modifiers={"control": True})
+    window.shows("Selected: 2")
+    window.key("\x7f")
+    window.inside("Delete all selected files (2)?").click("Delete")
+    window.hides("d.txt", "ListItem")
+    left = ["a.txt", "c.txt", "ubuntu.tar.gz", "ubuntu.zip"]
+    window.wait(lambda: sorted(path.name for path in env.files.iterdir()) == left)
+
+
+@case
+def window_arrange(env):
+    """Files and folders are made and renamed. What exists stays, and an open text goes along."""
+    (env.files / "docs").mkdir()
+    (env.files / "docs" / "note.txt").write_text("note")
+    window, _, _ = with_files(env)
+    menu(window, "docs", "New file…")
+    asks = window.inside("New file")
+    asks.click("Create")
+    window.shows("Something has to be here.")
+    asks.type("Name", "a/b")
+    asks.click("Create")
+    window.shows("A name cannot contain / and cannot be . or ..")
+    asks.type("Name", "new.txt")
+    window.key(window.RETURN)
+    chosen(window, "new.txt")
+    assert (env.files / "docs" / "new.txt").read_bytes() == b""
+    menu(window, "docs", "New folder…")
+    window.inside("New folder").type("Name", "inner")
+    window.key(window.RETURN)
+    chosen(window, "inner")
+    assert (env.files / "docs" / "inner").is_dir()
+
+    menu(window, "note.txt", "Edit")
+    window.shows(content("note.txt"), "TextInput")
+    window.key("x")
+    menu(window, "note.txt", "Rename…")
+    asks = window.inside("Rename note.txt")
+    assert asks.value("Name", "TextInput") == "note.txt"
+    asks.type("Name", "new.txt")
+    window.key(window.RETURN)
+    window.shows("Nothing was changed")
+    assert (env.files / "docs" / "note.txt").read_text() == "note"
+    window.click("docs", "ListItem", button="Right")
+    window.click("Rename…")
+    window.inside("Rename docs").type("Name", "papers")
+    window.key(window.RETURN)
+    window.shows("papers", "ListItem")
+    window.click(content("note.txt"), "TextInput")
+    window.shortcut("s")
+    window.wait(lambda: "x" in (env.files / "papers" / "note.txt").read_text())
+
+
+@case
+def window_move(env):
+    """Files dragged onto a folder are moved after a question, which can be given up for good. The
+    settings bring it back. Nothing is replaced, and a folder never goes into itself."""
+    (env.files / "box" / "inner").mkdir(parents=True)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (env.files / name).write_text(name)
+    (env.files / "box" / "c.txt").write_text("other")
+    window, _, _ = with_files(env)
+    window.drag("a.txt", "box")
+    asks = window.inside("Move a.txt?")
+    assert asks.value("Path") == "/home/ubuntu/box"
+    asks.click("Cancel")
+    window.hides("Move a.txt?", "Groupbox")
+    assert (env.files / "a.txt").exists()
+
+    window.drag("a.txt", "box")
+    asks = window.inside("Move a.txt?")
+    asks.click("Do not ask again", "Checkbox")
+    asks.click("Move")
+    window.wait(lambda: (env.files / "box" / "a.txt").read_text() == "a.txt")
+    window.click("a.txt", "ListItem") if window.all("a.txt", "ListItem") else None
+    window.drag("b.txt", "box")
+    window.wait(lambda: (env.files / "box" / "b.txt").read_text() == "b.txt")
+    assert not window.all("Move b.txt?")
+    assert json.loads((env.home / "settings.json").read_text())["drop_without_asking"] is True
+    window.drag("c.txt", "box")
+    window.shows("Nothing was changed")
+    assert (env.files / "box" / "c.txt").read_text() == "other"
+
+    settings = open_settings(window, "127.0.0.1")
+    settings.click("Files", "Tab")
+    settings.click("Ask before dragged files are copied or moved", "Checkbox")
+    settings.click("Close")
+    window.hides("Settings", "Groupbox")
+    window.drag("c.txt", "box")
+    window.inside("Move c.txt?").click("Cancel")
+    window.hides("Move c.txt?", "Groupbox")
+    window.drag("box", "c.txt")
+    time.sleep(0.3)
+    assert not window.all("Move box?"), "a folder is moved to where it is"
+
+
+@case
+def window_upload(env):
+    """Files and folders of this computer go into the folder whose menu was used. Nothing is
+    replaced, and a folder without permission says so."""
+    here = env.path / "mine"
+    (here / "site" / "deep").mkdir(parents=True)
+    (here / "site" / "deep" / "a.txt").write_text("a")
+    (here / "b.txt").write_text("b")
+    (env.files / "inbox").mkdir()
+    (env.files / "locked").mkdir()
+    window, _, _ = with_files(env, picks=os.pathsep.join([str(here / "site"), str(here / "b.txt")]))
+    inbox = env.files / "inbox"
+    menu(window, "inbox", "Upload files…")
+    window.wait(lambda: (inbox / "site" / "deep" / "a.txt").read_text() == "a")
+    window.wait(lambda: (inbox / "b.txt").read_text() == "b")
+    window.hides("Uploading b.txt")
+    menu(window, "inbox", "Upload files…")
+    window.wait(lambda: (inbox / "b (2).txt").read_text() == "b")
+    assert sorted(path.name for path in inbox.iterdir()) == ["b (2).txt", "b.txt", "site", "site (2)"]
+    menu(window, "locked", "Upload files…")
+    window.shows("Not uploaded")
+
+
+def content(name):
+    return f"Content of {name}"
+
+
+@case
+def window_editor(env):
+    """A text is opened, changed, searched and saved with its line ends. A change of somebody else is
+    not overwritten without a question, and nothing that was typed is lost without one."""
+    note, other = env.files / "note.txt", env.files / "other.txt"
+    note.write_bytes(b"one\r\ntwo\r\n")
+    other.write_text("other")
+    (env.files / "picture.png").write_bytes(b"\x89PNG\0\0")
+    window, server, serve = with_files(env)
+    menu(window, "note.txt", "Edit")
+    assert window.value(content("note.txt"), "TextInput") == "one\ntwo\n"
+    window.key("x")
+    window.shows("Not saved")
+    window.shortcut("s")
+    window.wait(lambda: note.read_bytes() == b"xone\r\ntwo\r\n")
+    window.hides("Not saved")
+
+    window.shortcut("f")
+    window.type("Find in this file", "TWO")
+    window.key(window.RETURN)
+    window.key(window.ESCAPE)
+    window.key("2")
+    assert window.value(content("note.txt"), "TextInput") == "xone\n2\n"
+    window.key(window.TAB)
+    assert window.value(content("note.txt"), "TextInput") == "xone\n2\t\n"
+
+    note.write_bytes(b"somebody else was here")
+    window.shortcut("s")
+    window.click("Save anyway")
+    window.wait(lambda: note.read_bytes() == b"xone\r\n2\t\r\n")
+    window.hides("Save anyway")
+
+    # Opening another one asks, and so does closing the window.
+    window.key("y")
+    menu(window, "other.txt", "Edit")
+    window.inside("Save the changes?").click("Cancel")
+    window.shows(content("note.txt"), "TextInput")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Cancel")
+    menu(window, "other.txt", "Edit")
+    window.inside("Save the changes?").click("Save")
+    window.shows(content("other.txt"), "TextInput")
+    assert note.read_bytes() == b"xone\r\n2\ty\r\n"
+
+    # A lost connection keeps the text.
+    window.click(content("other.txt"), "TextInput")
+    window.shortcut("a")
+    window.key("z")
+    stop(server)
+    window.shows("Connection lost", "Groupbox")
+    serve()
+    connected(window)
+    assert window.value(content("other.txt"), "TextInput") == "z"
+    window.click("Close file")
+    window.inside("Save the changes?").click("Do not save")
+    window.hides(content("other.txt"), "TextInput")
+    assert other.read_text() == "other"
+    menu(window, "picture.png", "Edit")
+    window.shows("Not opened")
+    window.click("Close window")
+    assert window.process.wait(5) == 0
+
+
+SUDO = """#!/bin/sh
+# Plays sudo: the password is "sesame", and it may write to what the user may only read.
+if [ "$1" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
+IFS= read -r password
+if [ "$password" != sesame ]; then echo "sudo: 1 incorrect password attempt" >&2; exit 1; fi
+while [ "$1" != sh ]; do shift; done
+chmod u+w "$6"
+"$@"
+"""
+
+
+# Plays sudo for any command: the password is "sesame".
+SUDO_ANY = """if [ "$1" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
+IFS= read -r password
+if [ "$password" != sesame ]; then echo "sudo: 1 incorrect password attempt" >&2; exit 1; fi
+while [ "$1" != sh ]; do shift; done
+exec "$@"
+"""
+
+
+@case
+def window_editor_admin(env):
+    """A file of the system is saved through sudo, which asks for the password once it is needed. The
+    password is written nowhere."""
+    if os.name != "nt" and os.getuid() == 0:
+        return "left out: root may write to everything"
+    config, tools = env.files / "nginx.conf", env.path / "server" / "bin"
+    config.write_text("old")
+    config.chmod(0o444)
+    tools.mkdir()
+    (tools / "sudo").write_text(SUDO, newline="\n")
+    (tools / "sudo").chmod(0o755)
+    window, _, _ = with_files(env)
+    menu(window, "nginx.conf", "Edit")
+    window.shows(content("nginx.conf"), "TextInput")
+    window.key("x")
+    window.shortcut("s")
+    window.click("Save as administrator")
+    window.type("Password on the server", "wrong")
+    window.key(window.RETURN)
+    window.shows("Not saved: wrong password.", "Groupbox")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    window.wait(lambda: config.read_text() == "xold")
+    window.hides("Not saved")
+    for path in env.home.rglob("*"):
+        assert not path.is_file() or b"sesame" not in path.read_bytes(), path
+
+
+def says(window, text):
+    """The terminal shows a line with this text."""
+    window.wait(lambda: any(
+        text in window.tool("get_element_properties", elementHandle=line).get("accessibleLabel", "")
+        for line in window.find(matchElementId="Screen::row")
+    ))
+
+
+def enter(window, text):
+    for character in text + window.RETURN:
+        window.key(character)
+
+
+@case
+def window_terminal(env):
+    """A terminal starts in the folder whose menu was used, has the size of the window, and there may
+    be several. What it has shown stays after the connection is lost."""
+    (env.files / "docs").mkdir()
+    window, server, serve = with_files(env)
+    menu(window, "docs", "Open terminal here")
+    window.shows("Terminal", "TextInput")
+    enter(window, "pwd")
+    says(window, "/home/ubuntu/docs")
+    enter(window, "echo $((6*7))")
+    says(window, "42")
+
+    window.click("New terminal")
+    window.shows("Terminal 2", "Tab")
+    says(window, "welcome " + window.value("Terminal", "TextInput"))
+    enter(window, "echo second")
+    says(window, "second")
+    window.click("Terminal 1", "Tab")
+    says(window, "42")
+    window.click("Close Terminal 2")
+    window.hides("Terminal 2", "Tab")
+
+    window.shortcut("`")
+    window.hides("Terminal", "TextInput")
+    window.shortcut("`")
+    says(window, "42")
+
+    stop(server)
+    window.shows("Connection lost", "Groupbox")
+    window.shows("Ended with the connection")
+    says(window, "42")
+    serve()
+    connected(window)
+    window.click("New terminal")
+    enter(window, "exit")
+    window.hides("Terminal 2", "Tab")

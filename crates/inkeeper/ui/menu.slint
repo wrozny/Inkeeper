@@ -8,18 +8,35 @@ export global OpenMenu {
     in-out property <length> row-y;
     // Rises whenever a row is chosen, which closes the menu.
     in-out property <int> chosen;
-    // The tallest menu that fits into the window.
+    // The tallest menu that fits into the window, and the width of the window.
     in-out property <length> max-height;
+    in-out property <length> window-width;
+
+    // The row whose submenu is open, -1 while there is none, and where that row is.
+    in-out property <int> sub: -1;
+    in-out property <length> sub-y;
+    // The row under the pointer.
+    in-out property <int> hovered: -1;
+    // Rows of a submenu are numbered from here on.
+    out property <int> first-of-sub: 100;
+
+    public function start() {
+        root.row = -1;
+        root.sub = -1;
+        root.hovered = -1;
+    }
 }
 
 // The surface of a menu. Scrolls when its rows do not fit into the window.
-component MenuCard inherits Rectangle {
+export component MenuCard inherits Rectangle {
     height: min(content.preferred-height, OpenMenu.max-height);
     border-radius: Theme.radius;
     background: Theme.card;
     border-width: 1px;
     border-color: Theme.border;
 
+    // Clicks beside the rows stay on the card.
+    TouchArea { }
     Flickable {
         content-height: content.preferred-height;
         property <length> row-y: OpenMenu.row-y;
@@ -57,7 +74,7 @@ export component Menu inherits PopupWindow {
     height: card.height;
     close-policy: close-on-click-outside;
     init => {
-        OpenMenu.row = -1;
+        OpenMenu.start();
         keys.focus();
     }
 
@@ -86,13 +103,126 @@ export component Menu inherits PopupWindow {
     }
 }
 
+// A menu with a submenu beside it. Both cards are its children: the first at `main-x`, the second at
+// `sub-x` and `sub-y`, only while `OpenMenu.sub` is not -1. The menu opens with its corner at `at-x`.
+export component WideMenu inherits PopupWindow {
+    in property <length> at-x;
+    in property <int> rows;
+    in property <int> sub-rows;
+    // The row that opens the submenu, -1 without one.
+    in property <int> opener: -1;
+    out property <length> sub-height: root.sub-rows * Theme.row + 10px;
+    out property <length> card-width: 260px;
+    property <length> beside: root.card-width + 2px;
+    // On the left when there is no room on the right.
+    property <bool> to-left: root.at-x + root.beside + root.card-width > OpenMenu.window-width;
+    out property <length> main-x: root.to-left ? root.beside : 0px;
+    out property <length> sub-x: root.to-left ? 0px : root.beside;
+    out property <length> sub-y: max(0px, min(OpenMenu.sub-y - 5px, root.height - root.sub-height));
+    // Where the popup itself belongs.
+    out property <length> place: root.to-left ? root.at-x - root.beside : root.at-x;
+
+    property <int> chosen: OpenMenu.chosen;
+    changed chosen => { root.close(); }
+
+    function step(by: int) {
+        if OpenMenu.sub >= 0 && OpenMenu.row >= OpenMenu.first-of-sub {
+            OpenMenu.row = OpenMenu.first-of-sub + mod(OpenMenu.row - OpenMenu.first-of-sub + by, root.sub-rows);
+        } else if OpenMenu.row < 0 {
+            OpenMenu.row = by > 0 ? 0 : root.rows - 1;
+        } else {
+            OpenMenu.row = mod(OpenMenu.row + by, root.rows);
+        }
+    }
+    function leave-sub() {
+        OpenMenu.row = OpenMenu.sub;
+        OpenMenu.sub = -1;
+    }
+
+    width: root.beside + root.card-width;
+    close-policy: close-on-click-outside;
+    init => {
+        OpenMenu.start();
+        keys.focus();
+    }
+
+    // The way to the submenu often leads over other rows, so it does not close at once.
+    Timer {
+        interval: 300ms;
+        running: OpenMenu.sub >= 0 && OpenMenu.hovered >= 0 && OpenMenu.hovered < OpenMenu.first-of-sub
+            && OpenMenu.hovered != OpenMenu.sub;
+        triggered => { OpenMenu.sub = -1; }
+    }
+
+    // Beside the cards there is nothing to see, so a click there is one outside.
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
+        }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.DownArrow {
+                root.step(1);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.step(-1);
+                return accept;
+            }
+            if event.text == Key.RightArrow && root.opener >= 0 && OpenMenu.row == root.opener {
+                OpenMenu.sub-y = OpenMenu.row-y;
+                OpenMenu.sub = root.opener;
+                OpenMenu.row = OpenMenu.first-of-sub;
+                return accept;
+            }
+            if OpenMenu.sub >= 0 && OpenMenu.row >= OpenMenu.first-of-sub
+                && (event.text == Key.LeftArrow || event.text == Key.Escape) {
+                root.leave-sub();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        @children
+    }
+}
+
 export component MenuItem inherits Pressable {
     in property <int> index;
     in property <image> icon;
     in property <bool> checked;
     // Destroys data.
     in property <bool> danger;
+    // Opens the submenu instead of doing something.
+    in property <bool> opens;
     callback chosen();
+
+    function open-sub(by-key: bool) {
+        OpenMenu.sub-y = self.y;
+        OpenMenu.sub = root.index;
+        if by-key {
+            OpenMenu.row = OpenMenu.first-of-sub;
+        }
+    }
+    property <bool> hovered: root.has-hover;
+    changed hovered => {
+        if self.hovered {
+            OpenMenu.hovered = root.index;
+            if root.opens {
+                root.open-sub(false);
+            }
+        } else if OpenMenu.hovered == root.index {
+            OpenMenu.hovered = -1;
+        }
+    }
 
     property <bool> current: OpenMenu.row == root.index;
     changed current => {
@@ -107,9 +237,16 @@ export component MenuItem inherits Pressable {
     accessible-checked: root.checked;
     focused => { OpenMenu.row = root.index; }
     clicked => {
-        root.chosen();
-        OpenMenu.chosen += 1;
+        if root.opens {
+            root.open-sub(OpenMenu.row == root.index);
+        } else {
+            root.chosen();
+            OpenMenu.chosen += 1;
+        }
     }
+    selected: root.opens && OpenMenu.sub == root.index;
+    accessible-expandable: root.opens;
+    accessible-expanded: root.opens && OpenMenu.sub == root.index;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -127,6 +264,10 @@ export component MenuItem inherits Pressable {
             text: root.label;
             color: root.danger ? Theme.error : Theme.text;
             overflow: elide;
+        }
+        if root.opens: VerticalLayout {
+            alignment: center;
+            Icon { source: @image-url("icons/chevron-right.svg"); }
         }
         if root.checked: VerticalLayout {
             alignment: center;

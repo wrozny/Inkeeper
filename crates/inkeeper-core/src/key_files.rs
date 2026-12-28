@@ -42,7 +42,7 @@ pub fn folder_to_start(typed: &str) -> Option<PathBuf> {
 pub fn shown_path(path: &Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match path.strip_prefix(&home) {
-        Ok(rest) => format!("~\\{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => path.display().to_string(),
     }
 }

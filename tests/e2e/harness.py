@@ -14,9 +14,11 @@ import threading
 import time
 import zlib
 
+EXE = ".exe" if os.name == "nt" else ""
 REPO = pathlib.Path(__file__).resolve().parents[2]
-GUI = pathlib.Path(os.environ.get("INKEEPER_GUI", REPO / "target" / "debug" / "inkeeper.exe"))
-SERVER = pathlib.Path(os.environ.get("INKEEPER_TEST_SERVER", REPO / "target" / "debug" / "test-server.exe"))
+GUI = pathlib.Path(os.environ.get("INKEEPER_GUI", REPO / "target" / "debug" / f"inkeeper{EXE}"))
+SERVER = pathlib.Path(os.environ.get("INKEEPER_TEST_SERVER", REPO / "target" / "debug" / f"test-server{EXE}"))
+MCP = pathlib.Path(os.environ.get("INKEEPER_MCP", REPO / "target" / "debug" / f"inkeeper-mcp{EXE}"))
 CASES = {}
 
 
@@ -35,6 +37,11 @@ class Env:
         self.path = pathlib.Path(self._dir.name).resolve()
         self.home = self.path / "home"
         self._children = []
+
+    @property
+    def variables(self):
+        """The environment of this process, but with the private home folder."""
+        return {**os.environ, "USERPROFILE": str(self.path), "HOME": str(self.path)}
 
     def spawn(self, command, **options):
         child = subprocess.Popen(command, **options)
@@ -116,14 +123,13 @@ class Window:
         self._connections = threading.local()
         extra = {
             "INKEEPER_HOME": str(env.home),
-            "USERPROFILE": str(env.path),
             # Windows would name the real one.
             "INKEEPER_DOWNLOADS": str(env.path / "Downloads"),
             "SLINT_MCP_PORT": str(self._port),
             "SLINT_BACKEND": "headless-software",
             **variables,
         }
-        self.process = env.spawn([str(GUI)], env={**os.environ, **extra}, stderr=subprocess.DEVNULL)
+        self.process = env.spawn([str(GUI)], env={**env.variables, **extra}, stderr=subprocess.DEVNULL)
         self.handle = self.wait(lambda: self.tool("list_windows")["windowHandles"][0], 20)
         self.root = self.tool("get_window_properties", windowHandle=self.handle)["rootElementHandle"]
         # Until the first picture is drawn, a click would miss everything.
@@ -219,6 +225,14 @@ class Window:
         """Clicks an element, with `button="Right"` for its menu."""
         element = self.wait(lambda: self.all(label, role)[0])
         self.tool("click_element", elementHandle=element["handle"], **how)
+
+    def drag(self, label, onto):
+        """Drags a file of the tree onto another one."""
+        element = self.wait(lambda: self.all(label, "ListItem")[0])
+        target = self.wait(lambda: self.all(onto, "ListItem")[0])
+        place, size = target["absolutePosition"], target["size"]
+        middle = {"x": place.get("x", 0) + size["width"] / 2, "y": place.get("y", 0) + size["height"] / 2}
+        self.tool("drag_element", elementHandle=element["handle"], target=middle)
 
     def choose(self, label, option):
         """Picks an option of a drop-down list."""

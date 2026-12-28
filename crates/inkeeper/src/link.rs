@@ -1,15 +1,28 @@
 //! Keeps the connection to one server: connects, notices when it is lost and tries again.
 
-use crate::{downloads::Download, tree::Wanted, with_shell};
+use crate::{
+    tree::Wanted,
+    with_shell,
+    work::{Job, Outcome},
+};
 use inkeeper_core::{
+    arrange,
     connection::{self, Connection, Failure},
-    files::{Entry, Files, Problem},
+    edit::{self, NotOpened, NotSaved, Rights, Text, Version},
+    extract::{self, Place, extract, look},
+    files::{self, Entry, Files, Problem},
+    pack::{download_zip, pack, upload_packed},
+    remove::{self, remove},
     servers::Server,
-    transfer::{self, Copied, Progress},
+    terminal::{self, Input, Size},
+    tools,
+    transfer::{self, Progress, download},
+    upload,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     runtime::Runtime,
+    sync::mpsc::UnboundedReceiver,
     task::{AbortHandle, JoinHandle},
 };
 
@@ -19,9 +32,41 @@ pub enum Event {
     Failed(Failure),
     /// The files can be read from now on. Comes with the home folder.
     Files(Result<(Arc<Files>, Vec<u8>), Problem>),
-    /// The number tells which download has ended.
-    Downloaded(u64, Result<Copied, transfer::Failure>),
+    /// The number tells which job has ended.
+    Worked(u64, Outcome),
+    Opened(Vec<u8>, Result<Text, NotOpened>),
+    Saved(Result<Version, NotSaved>),
     Listed(u32, u64, Result<Vec<Entry>, Problem>),
+    Changed(Changed),
+    /// What is in an archive.
+    Looked(Vec<u8>, Result<Vec<Vec<u8>>, extract::Failure>),
+}
+
+/// Quick work that needs no queue.
+pub enum Change {
+    Make {
+        folder: Vec<u8>,
+        name: Vec<u8>,
+        is_folder: bool,
+    },
+    Rename {
+        path: Vec<u8>,
+        name: Vec<u8>,
+    },
+    Move {
+        paths: Vec<Vec<u8>>,
+        folder: Vec<u8>,
+    },
+}
+
+/// How far a change has got.
+#[derive(Default)]
+pub struct Changed {
+    /// Old and new paths.
+    pub moved: Vec<(Vec<u8>, Vec<u8>)>,
+    pub made: Option<Vec<u8>>,
+    /// What it stopped at, and why.
+    pub failure: Option<(Vec<u8>, arrange::Failure)>,
 }
 
 /// Seconds to wait before each new attempt. The last one repeats.
@@ -47,6 +92,30 @@ impl Link {
             task: None,
             failures: 0,
         }
+    }
+
+    pub fn change(&self, connection: Arc<Connection>, files: Arc<Files>, change: Change) {
+        let post = self.poster();
+        self.runtime.spawn(async move {
+            post(Event::Changed(
+                make_change(&connection, &files, change).await,
+            ));
+        });
+    }
+
+    /// Reads what is in an archive, until that is aborted.
+    pub fn look(&self, connection: Arc<Connection>, path: Vec<u8>) -> AbortHandle {
+        let post = self.poster();
+        let task = self.runtime.spawn(async move {
+            let names = look(&connection, &path).await;
+            post(Event::Looked(path, names));
+        });
+        task.abort_handle()
+    }
+
+    #[cfg(windows)]
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
     }
 
     /// Starts to connect, instead of whatever was going on.
@@ -96,29 +165,74 @@ impl Link {
         });
     }
 
-    /// Copies to this computer over a channel of its own, so that the tree stays quick.
-    pub fn download(
+    /// Works over a channel of its own, so that the tree stays quick. `to` is for downloads.
+    pub fn work(
         &self,
         connection: Arc<Connection>,
         number: u64,
-        download: Download,
+        job: Job,
         to: PathBuf,
         progress: Arc<Progress>,
     ) -> AbortHandle {
         let post = self.poster();
         let task = self.runtime.spawn(async move {
-            let copied = async {
-                let files = Files::open(&connection).await?;
-                transfer::download(&files, &download.path, &download.entry, &to, &progress).await
-            };
-            let result = copied.await;
-            if let Err(transfer::Failure::Server(Problem::Gone(_))) = result {
+            let outcome = work(&connection, job, to, &progress).await;
+            if is_gone(&outcome) {
                 // Usually the whole connection is lost, which is known a moment later.
                 let _ = tokio::time::timeout(Duration::from_secs(1), connection.ended()).await;
             }
-            post(Event::Downloaded(number, result));
+            post(Event::Worked(number, outcome));
         });
         task.abort_handle()
+    }
+
+    /// Deletes what a cancelled upload has left on the server.
+    pub fn discard(&self, connection: Arc<Connection>, draft: Vec<u8>) {
+        self.runtime.spawn(async move {
+            if let Ok(files) = Files::open(&connection).await {
+                let _ = upload::discard(&files, &draft).await;
+            }
+        });
+    }
+
+    pub fn open_text(&self, files: Arc<Files>, path: Vec<u8>) {
+        let post = self.poster();
+        self.runtime.spawn(async move {
+            let result = edit::open(&files, &path).await;
+            post(Event::Opened(path, result));
+        });
+    }
+
+    pub fn save_text(
+        &self,
+        connection: Arc<Connection>,
+        path: Vec<u8>,
+        bytes: Vec<u8>,
+        version: Option<Version>,
+        rights: Rights,
+    ) {
+        let post = self.poster();
+        self.runtime.spawn(async move {
+            let saved = edit::save(&connection, &path, &bytes, version.as_ref(), &rights);
+            post(Event::Saved(saved.await));
+        });
+    }
+
+    /// Runs a shell. `output` is called on another thread, `ended` on that of the window.
+    pub fn run_terminal(
+        &self,
+        connection: Arc<Connection>,
+        size: Size,
+        folder: Option<Vec<u8>>,
+        input: UnboundedReceiver<Input>,
+        output: impl Fn(&[u8]) + Send + Sync + 'static,
+        ended: impl FnOnce() + Send + 'static,
+    ) {
+        self.runtime.spawn(async move {
+            // How it ended does not matter: whatever the shell has to say is on the screen.
+            let _ = terminal::run(&connection, size, folder.as_deref(), input, output).await;
+            let _ = slint::invoke_from_event_loop(ended);
+        });
     }
 
     /// Ends the attempt that is going on. Nothing more is heard from it.
@@ -151,4 +265,113 @@ impl Link {
     pub fn settled(&mut self) {
         self.failures = 0;
     }
+}
+
+async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progress) -> Outcome {
+    match job {
+        Job::Extract { path, folder } => {
+            let place = folder.as_deref().map_or(Place::OwnFolder, Place::Folder);
+            return Outcome::Extracted(extract(connection, &path, place).await);
+        }
+        Job::Pack {
+            folder,
+            names,
+            name,
+            kind,
+        } => return Outcome::Packed(pack(connection, &folder, &names, &name, kind).await),
+        Job::Install { tool, password, .. } => {
+            return Outcome::Installed(
+                tools::install(connection, &tool, password.as_deref()).await,
+            );
+        }
+        _ => {}
+    }
+    let files = Files::open(connection).await;
+    match job {
+        Job::Download {
+            path,
+            entry,
+            to: chosen,
+            zip,
+        } => Outcome::Downloaded(match files {
+            Ok(files) => {
+                let to = chosen.unwrap_or(to);
+                if zip {
+                    download_zip(connection, &files, &path, &entry, &to, progress).await
+                } else {
+                    download(&files, &path, &entry, &to, progress).await
+                }
+            }
+            Err(problem) => Err(problem.into()),
+        }),
+        Job::Upload {
+            from,
+            folder,
+            number,
+        } => Outcome::Uploaded(match files {
+            Ok(files) => upload_packed(connection, &files, &from, &folder, number, progress).await,
+            Err(problem) => Err(problem.into()),
+        }),
+        Job::Remove { path, entry } => Outcome::Removed(match files {
+            Ok(files) => remove(&files, &path, &entry, progress).await,
+            Err(problem) => Err(remove::Failure::Gone(format!("{problem:?}"))),
+        }),
+        Job::Extract { .. } | Job::Pack { .. } | Job::Install { .. } => {
+            unreachable!("done above")
+        }
+    }
+}
+
+async fn make_change(connection: &Connection, files: &Files, change: Change) -> Changed {
+    let mut changed = Changed::default();
+    match change {
+        Change::Make {
+            folder,
+            name,
+            is_folder,
+        } => match arrange::make(files, &folder, &name, is_folder).await {
+            Ok(path) => changed.made = Some(path),
+            Err(failure) => changed.failure = Some((files::join(&folder, &name), failure)),
+        },
+        Change::Rename { path, name } => match arrange::rename(files, &path, &name).await {
+            Ok(new) => changed.moved.push((path, new)),
+            Err(failure) => {
+                // The other one is in the way, not this one.
+                let place = match failure {
+                    arrange::Failure::Taken => files::join(files::split(&path).0, &name),
+                    _ => path,
+                };
+                changed.failure = Some((place, failure));
+            }
+        },
+        Change::Move { paths, folder } => {
+            for path in paths {
+                match arrange::move_into(connection, files, &path, &folder).await {
+                    Ok(new) => changed.moved.push((path, new)),
+                    Err(failure) => {
+                        let place = match failure {
+                            arrange::Failure::Taken => files::join(&folder, files::split(&path).1),
+                            _ => path,
+                        };
+                        changed.failure = Some((place, failure));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Whether the connection broke, or at least the channel.
+pub fn is_gone(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Downloaded(Err(transfer::Failure::Server(Problem::Gone(_))))
+            | Outcome::Uploaded(Err(upload::Failure::Server(Problem::Gone(_))))
+            | Outcome::Removed(Err(remove::Failure::Gone(_)))
+            | Outcome::Extracted(Err(extract::Failure::Gone(_)))
+            | Outcome::Packed(Err(extract::Failure::Gone(_)))
+            | Outcome::Installed(Err(tools::Failure::Gone(_)))
+    )
 }

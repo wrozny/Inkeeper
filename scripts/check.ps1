@@ -45,7 +45,7 @@ if ($Part -in 'All', 'Core') {
 if ($Part -in 'All', 'Window') {
     # The test server of Slint is compiled in only here, never into a release.
     $env:SLINT_EMIT_DEBUG_INFO = '1'
-    Invoke-Step 'build test window' { cargo build --locked -p inkeeper -p test-server --features inkeeper/test-driver }
+    Invoke-Step 'build test window' { cargo build --locked -p inkeeper -p inkeeper-mcp -p test-server --features inkeeper/test-driver }
     Invoke-Step 'window logic' { cargo test --locked -p inkeeper --features inkeeper/test-driver }
     Invoke-Step 'window scenarios' { python tests\e2e\run.py }
 }

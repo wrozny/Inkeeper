@@ -3,12 +3,19 @@
 export enum ToastKind {
     settings-not-saved, settings-set-aside, settings-locked,
     servers-not-saved, servers-set-aside, servers-locked,
-    downloaded, downloaded-partly, downloads-stopped,
+    downloaded, downloaded-partly, uploaded-partly, work-stopped,
     download-failed, download-denied, download-missing, disk-full,
+    upload-failed, upload-denied, upload-missing, server-full,
+    remove-failed, remove-denied, remove-protected,
+    extract-failed, extract-denied, extract-password, extract-stopped,
+    packed-partly, pack-failed, pack-denied, pack-stopped,
+    install-failed, install-denied, install-unknown, install-stopped,
+    name-taken, move-inside, change-failed, change-denied, change-missing, change-protected, change-stopped,
+    open-failed, open-denied, open-missing, open-too-big, open-no-text,
 }
 export struct ToastRow { id: int, kind: ToastKind, detail: string }
 
-export struct ServerRow { id: int, name: string, address: string }
+export struct ServerRow { id: int, name: string, address: string, agents: int }
 // What the form edits. The id is 0 for a new server.
 export struct ServerDraft { id: int, name: string, host: string, port: string, user: string, key: string }
 // A file chosen in the file dialog of Windows. The count makes the same file count again.
@@ -28,12 +35,56 @@ export enum FileKind { folder, file, loading, empty, denied, missing, failed }
 // The detail is the size of a file or the reason of a failure.
 export struct FileRow {
     id: int, kind: FileKind, name: string, detail: string, depth: int, open: bool, link: bool, hidden: bool,
-    can-download: bool,
+    can-download: bool, can-remove: bool, can-edit: bool, chosen: bool,
+    // The folder that an archive would get for itself; empty for one that holds a single file.
+    archive: bool, own-folder: string,
 }
-// The percentage is -1 while it is unknown. Without a name nothing is being downloaded.
-export struct DownloadInfo { name: string, percent: int, waiting: int, running: bool }
-export struct FileInfo { id: int, name: string, path: string, size: string, modified: string }
+export enum WorkKind { download, upload, remove, extract, pack, install }
+// The percentage is -1 while it is unknown; then the amount says how much has come so far. The count
+// is for deleting. Without a name there is no work.
+export struct WorkInfo {
+    kind: WorkKind, name: string, percent: int, amount: string, count: int, waiting: int, running: bool,
+}
+// The count tells how many are chosen together with this one.
+export struct FileInfo {
+    id: int, name: string, path: string, size: string, modified: string, can-edit: bool, archive: bool, count: int,
+}
 export enum FileMove { up, down, page-up, page-down, first, last, into, out }
+
+// What happens to files that were dropped. Another program does not say where it puts them.
+export enum DropKind { upload, download, move, hand-over }
+// The name is that of the first one. A folder comes as a zip.
+export struct DropInfo { kind: DropKind, name: string, count: int, place: string, zip: bool }
+
+export enum NameKind { new-file, new-folder, rename, unpack }
+export enum NameProblem { none, missing, invalid }
+
+export enum ArchiveProblem { none, password, denied, failed }
+export struct ArchiveInfo { name: string, busy: bool, problem: ArchiveProblem, detail: string }
+// A program the server lacks, and the file it is needed for, to pack or to unpack it.
+export struct InstallInfo { tool: string, name: string, packs: bool, asks-password: bool, wrong: bool }
+
+// The server is the one it has worked on last, or empty.
+export struct AgentInfo { name: string, server: string }
+
+// The open file. The id is 0 while there is none, and another one whenever a file is opened.
+export struct EditorInfo { id: int, name: string, path: string, crlf: bool }
+export enum SaveProblem {
+    none, changed, denied, password-needed, password-wrong, no-admin, disk-full, gone, other,
+}
+// Places in a text, in the way of `TextInput`. -1 when there is none.
+export struct Found { start: int, end: int }
+
+export struct TerminalTab { id: int, title: string, ended: bool }
+// Letters in a row that look the same.
+export struct TerminalRun {
+    column: int, columns: int, text: string, ink: color, paper: color, bold: bool, underline: bool,
+}
+export struct TerminalLine { text: string, runs: [TerminalRun] }
+// The cursor is at -1 while it is hidden. The history are lines above the screen, the offset tells how
+// many of them it is scrolled back.
+export struct TerminalPaint { column: int, line: int, history: int, offset: int, chosen: bool }
+export struct TerminalKey { text: string, control: bool, alt: bool, shift: bool }
 
 export global State {
     in property <[string]> languages;
@@ -67,8 +118,45 @@ export global State {
     // Why the server shows no files at all.
     in property <string> files-problem;
     in property <FileInfo> file;
-    in property <DownloadInfo> download;
+    in property <WorkInfo> work;
+    // The folder in the tree that would get what is dragged over it from Windows.
+    in property <int> drop-target;
     in property <string> downloads-folder;
+    in property <bool> asks-before-drop: true;
+    // Rises whenever the row has to be brought into sight.
+    in property <int> reveals;
+    in property <int> reveal-row;
+
+    // Each number rises when its question has to be asked.
+    in property <DropInfo> drop;
+    in property <int> asks-drop;
+    in property <InstallInfo> install;
+    in property <int> asks-install;
+
+    // The archive whose content is on the screen.
+    in property <bool> looks-into;
+    in property <ArchiveInfo> archive;
+    in property <[string]> archive-names;
+
+    // The agents that are using Inkeeper right now, and how to register it with one.
+    in property <[AgentInfo]> agents;
+    in property <string> agent-command;
+
+    in property <EditorInfo> editor;
+    // The text as it is on the server.
+    in property <string> editor-text;
+    in-out property <bool> editor-changed;
+    in property <bool> saving;
+    in property <SaveProblem> save-problem;
+    in property <string> save-reason;
+    // Rises whenever the user has to say what happens to an unsaved text.
+    in-out property <int> asks-unsaved;
+
+    in property <[TerminalTab]> terminals;
+    // The one on the screen, 0 for none.
+    in property <int> terminal;
+    in property <[TerminalLine]> terminal-lines;
+    in property <TerminalPaint> terminal-paint;
 }
 
 export global Actions {
@@ -93,16 +181,87 @@ export global Actions {
     // Accepts the key the server has shown.
     callback trust-server();
 
+    // Only this one.
     callback select-file(int);
+    // All from the one that was chosen first up to this one, or this one in addition to the others.
+    callback select-more(int, bool);
     callback toggle-folder(int);
     // The row of the chosen file, -1 when it is out of sight in a closed folder.
     callback select-row() -> int;
-    // Both return the row that has to be in sight, -1 for none. The page is a number of rows.
-    callback move-in-files(FileMove, int) -> int;
+    // Both return the row that has to be in sight, -1 for none. The page is a number of rows. With true
+    // the ones on the way are chosen as well.
+    callback move-in-files(FileMove, int, bool) -> int;
     callback search-files(string) -> int;
     callback refresh-files();
-    callback download-file(int);
-    // Stops the one that runs; the next one starts.
-    callback cancel-download();
+    // These are for all chosen files when this is one of them.
+    callback download-files(int);
+    callback remove-files(int);
+    // Into a zip, or into a .tar.gz.
+    callback pack-files(int, bool);
+    // Unpacks an archive into its folder, or into a new one beside it.
+    callback extract-file(int, bool);
+    // Shows what is in an archive.
+    callback look-into(int);
+    callback stop-looking();
+    // The path without its last name.
+    pure callback folder-of(string) -> string;
+    pure callback is-folder-name(string) -> bool;
+    // Installs the program from `State.install`, with the password if one was asked for.
+    callback install-tool(string);
+    // Renames a file, or makes something in a folder.
+    callback use-name(int, NameKind, string) -> NameProblem;
+    // Opens the file dialog of Windows, for files or for folders.
+    callback pick-uploads(int, bool);
+    // Files are dragged over another one of the tree, 0 for none, and dropped there.
+    callback drag-within(int, int);
+    callback drop-within(int);
+    callback drag-ended();
+    // The pointer leaves the window with them.
+    callback drag-out(int);
+    // Whether to go on, and never to ask again.
+    callback answer-drop(bool, bool);
+    callback choose-asking(bool);
+    // Stops the job that runs; the next one starts.
+    callback cancel-work();
     callback pick-downloads();
+
+    callback look-for-agents();
+    // The server, and 0 for nothing, 1 for reading, 2 for everything.
+    callback choose-access(int, int);
+
+    callback edit-file(int);
+    // The text, whether to save over changes of others, whether as administrator, and the password.
+    callback save-file(string, bool, bool, string);
+    callback reload-file();
+    callback close-file();
+    // The answers when a text would be lost: save it first, give it up, or do nothing.
+    callback save-and-go-on(string);
+    callback drop-and-go-on();
+    callback stay();
+    // False when the user has to answer something first.
+    callback may-quit() -> bool;
+    // Text, wanted, where to start, and whether to go backwards.
+    pure callback find(string, string, int, bool) -> Found;
+    // The text with a tab in the place of what stands between two offsets.
+    callback insert-tab(string, int, int) -> string;
+    pure callback count-lines(string) -> int;
+    // The numbers of so many lines from this one on, below each other.
+    pure callback line-numbers(int, int) -> string;
+
+    // Starts in the folder of a file, with 0 in the home folder.
+    callback new-terminal(int);
+    callback open-terminal(int);
+    callback close-terminal(int);
+    // Columns and lines that fit.
+    callback resize-terminal(int, int);
+    callback terminal-key(TerminalKey) -> bool;
+    callback paste-in-terminal(string);
+    // Positive goes back into the history.
+    callback scroll-terminal(int);
+    callback page-terminal(bool);
+    // Column with its fraction, line, and the number of clicks; 0 clicks go on with the selection.
+    callback select-in-terminal(float, int, int);
+    callback select-all-in-terminal();
+    callback take-selection() -> string;
+    callback draw-terminal();
 }

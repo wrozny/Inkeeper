@@ -1,8 +1,21 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Heading, Icon, IconButton, Label, Muted, Prose, TextButton } from "controls.slint";
-import { Menu, MenuItem } from "menu.slint";
-import { State, Actions, FileKind, FileMove, FileRow } from "state.slint";
+import { WideMenu, MenuCard, MenuItem, MenuSeparator, OpenMenu } from "menu.slint";
+import { State, Actions, FileKind, FileMove, FileRow, NameKind, WorkKind } from "state.slint";
+
+// Files of the tree that are being dragged, in places of the window.
+export global Drag {
+    in-out property <bool> active;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <string> name;
+    in-out property <length> window-width;
+    in-out property <length> window-height;
+}
+
+// What takes the focus has to wait until the menu is gone, because the menu gives it back.
+export enum AfterMenu { nothing, remove, terminal, new-file, new-folder, rename, unpack }
 
 component FileLine inherits Rectangle {
     in property <FileRow> file;
@@ -10,9 +23,12 @@ component FileLine inherits Rectangle {
     callback chosen();
     // Where in the window the menu belongs.
     callback menu-requested(length, length);
+    // To this place of the window.
+    callback dragged(length, length);
     property <bool> selected: root.file.id != 0 && root.file.id == State.file.id;
     property <bool> folder: root.file.kind == FileKind.folder;
     property <bool> note: root.file.id == 0;
+    property <bool> dropping: !root.note && State.drop-target == root.file.id;
     property <string> text: root.file.kind == FileKind.loading ? @tr("Loading…")
         : root.file.kind == FileKind.empty ? @tr("Empty")
         : root.file.kind == FileKind.denied ? @tr("No permission to open this folder")
@@ -26,35 +42,100 @@ component FileLine inherits Rectangle {
     accessible-description: root.note ? "" : root.file.detail;
     accessible-expandable: root.folder;
     accessible-expanded: root.file.open;
-    accessible-item-selected: root.selected;
+    accessible-item-selected: root.file.chosen;
     accessible-action-default => {
         root.chosen();
         if root.folder {
             Actions.toggle-folder(root.file.id);
+        } else {
+            root.open();
+        }
+    }
+    function open() {
+        if root.file.can-edit {
+            Actions.edit-file(root.file.id);
+        } else if root.file.archive {
+            Actions.look-into(root.file.id);
         }
     }
 
     if !root.note: touch := TouchArea {
+        property <length> window-x: self.absolute-position.x + self.mouse-x;
+        property <length> window-y: self.absolute-position.y + self.mouse-y;
+        property <bool> dragging;
+        // What the button has begun with is no click any more.
+        property <bool> used;
+        // One of several was pressed. Only when the button is up is it clear that they are not dragged.
+        property <bool> one-of-several;
+        function end-drag() {
+            self.dragging = false;
+            Drag.active = false;
+        }
+        moved => {
+            if self.pressed && !self.dragging && !self.used && root.file.can-download
+                && max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)) > 6px {
+                self.dragging = true;
+                self.used = true;
+                Drag.name = State.file.count > 1 ? @tr("Selected: {}", State.file.count) : root.file.name;
+                Drag.active = true;
+            }
+            if self.dragging {
+                Drag.x = self.window-x;
+                Drag.y = self.window-y;
+                root.dragged(self.window-x, self.window-y);
+                // From here on it is a matter of Windows.
+                if Platform.os == OperatingSystemType.windows
+                    && (self.window-x < 0px || self.window-y < 0px
+                        || self.window-x >= Drag.window-width || self.window-y >= Drag.window-height) {
+                    self.end-drag();
+                    Actions.drag-ended();
+                    Actions.drag-out(root.file.id);
+                }
+            }
+        }
         pointer-event(event) => {
             // At once, not after the button is up. The right button chooses as well.
             if event.kind == PointerEventKind.down {
-                root.chosen();
+                self.used = false;
+                self.one-of-several = root.file.chosen && State.file.count > 1;
+                if event.button == PointerEventButton.left && (event.modifiers.control || event.modifiers.shift) {
+                    self.used = true;
+                    Actions.select-more(root.file.id, event.modifiers.shift);
+                } else if !self.one-of-several {
+                    root.chosen();
+                }
+            } else if self.dragging && event.kind == PointerEventKind.up {
+                self.end-drag();
+                Actions.drop-within(root.file.id);
+            } else if self.dragging && event.kind == PointerEventKind.cancel {
+                self.end-drag();
+                Actions.drag-ended();
             } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
-                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.menu-requested(self.window-x, self.window-y);
             }
         }
         clicked => {
-            if root.folder {
-                Actions.toggle-folder(root.file.id);
+            if !self.used {
+                if self.one-of-several {
+                    root.chosen();
+                }
+                if root.folder {
+                    Actions.toggle-folder(root.file.id);
+                }
+            }
+        }
+        double-clicked => {
+            if !self.used {
+                root.open();
             }
         }
         Rectangle {
             x: 6px;
             width: parent.width - 12px;
             border-radius: 6px;
-            background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-            border-width: root.selected && root.has-focus ? 2px : 0px;
-            border-color: Theme.text;
+            background: root.file.chosen ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+            border-width: (root.selected && root.has-focus) || root.dropping ? 2px : 0px;
+            border-color: root.dropping ? Theme.info : Theme.text;
         }
     }
     HorizontalLayout {
@@ -103,14 +184,25 @@ component FileLine inherits Rectangle {
     }
 }
 
-// What is on its way to this computer, below the tree.
-component DownloadStrip inherits Rectangle {
-    property <string> progress: !State.download.running ? @tr("Waiting for the connection")
-        : State.download.percent < 0 ? @tr("Starting…")
-        : @tr("{}%", State.download.percent);
+// What is being done with the files, below the tree.
+component WorkStrip inherits Rectangle {
+    property <string> progress: !State.work.running ? @tr("Waiting for the connection")
+        : State.work.kind == WorkKind.remove && State.work.count > 0 ? @tr("Deleted: {}", State.work.count)
+        : State.work.kind == WorkKind.extract ? @tr("Unpacking on the server…")
+        : State.work.kind == WorkKind.pack ? @tr("Packing on the server…")
+        : State.work.kind == WorkKind.install ? @tr("Installing on the server…")
+        : State.work.amount != "" ? @tr("{} so far", State.work.amount)
+        : State.work.percent < 0 ? @tr("Starting…")
+        : @tr("{}%", State.work.percent);
+    property <string> title: State.work.kind == WorkKind.upload ? @tr("Uploading {}", State.work.name)
+        : State.work.kind == WorkKind.remove ? @tr("Deleting {}", State.work.name)
+        : State.work.kind == WorkKind.extract ? @tr("Unpacking {}", State.work.name)
+        : State.work.kind == WorkKind.pack ? @tr("Packing {}", State.work.name)
+        : State.work.kind == WorkKind.install ? @tr("Installing {}", State.work.name)
+        : @tr("Downloading {}", State.work.name);
     height: 58px;
     accessible-role: progress-indicator;
-    accessible-label: @tr("Downloading {}", State.download.name);
+    accessible-label: root.title;
     accessible-value: root.progress;
     Rectangle {
         y: 0;
@@ -126,7 +218,7 @@ component DownloadStrip inherits Rectangle {
             spacing: 5px;
             horizontal-stretch: 1;
             Label {
-                text: State.download.name;
+                text: root.title;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -136,13 +228,13 @@ component DownloadStrip inherits Rectangle {
                 background: Theme.selected;
                 Rectangle {
                     x: 0;
-                    width: parent.width * max(0, State.download.percent) / 100;
+                    width: parent.width * max(0, State.work.percent) / 100;
                     border-radius: 1.5px;
                     background: Theme.info;
                 }
             }
             Muted {
-                text: State.download.waiting > 0 ? @tr("{0}, {1} more waiting", root.progress, State.download.waiting) : root.progress;
+                text: State.work.waiting > 0 ? @tr("{0}, {1} more waiting", root.progress, State.work.waiting) : root.progress;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -150,9 +242,9 @@ component DownloadStrip inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
-                label: @tr("Cancel download");
+                label: @tr("Cancel");
                 icon: @image-url("icons/close.svg");
-                clicked => { Actions.cancel-download(); }
+                clicked => { Actions.cancel-work(); }
             }
         }
     }
@@ -174,30 +266,199 @@ export component FilesPane inherits Rectangle {
             }
         }
     }
-    property <int> menu-file;
+    // Opens the dialog or the terminal for the chosen file.
+    callback requested(AfterMenu, FileRow);
+
+    // The file at a place of the window, 0 for none. A note belongs to the folder above it.
+    public pure function file-at(x: length, y: length) -> int {
+        property-row(x - list.absolute-position.x, y - list.absolute-position.y)
+    }
+    pure function property-row(x: length, y: length) -> int {
+        if x < 0px || y < 0px || x > list.width || y > list.height {
+            return 0;
+        }
+        row-id(floor((y - list.content-y) / Theme.row))
+    }
+    pure function row-id(row: int) -> int {
+        // Below the last one is the home folder.
+        row >= State.files.length ? State.files[0].id
+            : State.files[row].id != 0 ? State.files[row].id
+            : State.files[row - 1].id
+    }
+
+    property <AfterMenu> after-menu;
+    property <bool> menu-open: menu.is-open;
+    changed menu-open => {
+        if !root.menu-open && root.after-menu != AfterMenu.nothing {
+            root.requested(root.after-menu, root.menu-file);
+            root.after-menu = AfterMenu.nothing;
+        }
+    }
+    property <FileRow> menu-file;
     function open-menu(file: FileRow, x: length, y: length) {
         // Nothing to offer means no menu.
-        if file.can-download {
-            root.menu-file = file.id;
+        if file.can-download || file.kind == FileKind.folder {
+            root.menu-file = file;
             root.menu-x = x - root.absolute-position.x;
             root.menu-y = y - root.absolute-position.y;
             menu.show();
         }
     }
-    menu := Menu {
-        x: root.menu-x;
+    menu := WideMenu {
+        x: self.place;
         y: root.menu-y;
-        rows: 1;
-        MenuItem {
-            index: 0;
-            label: @tr("Download");
-            icon: @image-url("icons/download.svg");
-            chosen => { Actions.download-file(root.menu-file); }
+        at-x: root.menu-x;
+        height: max(main.height, self.sub-height);
+        // For all that are chosen, or only for the one.
+        property <bool> several: State.file.count > 1;
+        property <bool> folder: !self.several && root.menu-file.kind == FileKind.folder;
+        property <bool> archive: !self.several && root.menu-file.archive;
+        property <bool> edit: !self.several && root.menu-file.can-edit;
+        property <bool> download: self.several || root.menu-file.can-download;
+        property <bool> packs: self.several || self.archive || root.menu-file.can-remove;
+        property <bool> rename: !self.several && root.menu-file.can-remove;
+        property <bool> remove: self.several || root.menu-file.can-remove;
+        // An archive with a single file has nothing to look into, and needs no folder.
+        property <bool> holds-many: root.menu-file.own-folder != "";
+        // How many rows come before each group.
+        property <int> download-row: self.edit ? 1 : 0;
+        property <int> folder-row: self.opener + (self.packs ? 1 : 0);
+        property <int> rename-row: self.folder-row + (self.folder ? 5 : 0);
+        property <int> remove-row: self.rename-row + (self.rename ? 1 : 0);
+        rows: self.remove-row + (self.remove ? 1 : 0);
+        opener: self.download-row + (self.download ? 1 : 0);
+        sub-rows: !self.archive ? 2 : self.holds-many ? 4 : 2;
+        main := MenuCard {
+            x: menu.main-x;
+            y: 0px;
+            width: menu.card-width;
+            if menu.edit: MenuItem {
+                index: 0;
+                label: @tr("Edit");
+                icon: @image-url("icons/edit.svg");
+                chosen => { Actions.edit-file(root.menu-file.id); }
+            }
+            if menu.download: MenuItem {
+                index: menu.download-row;
+                label: @tr("Download");
+                icon: @image-url("icons/download.svg");
+                chosen => { Actions.download-files(root.menu-file.id); }
+            }
+            if menu.packs: MenuItem {
+                index: menu.opener;
+                label: @tr("Archive");
+                icon: @image-url("icons/archive.svg");
+                opens: true;
+            }
+            if menu.folder && menu.download: MenuSeparator { }
+            if menu.folder: MenuItem {
+                index: menu.folder-row;
+                label: @tr("New file…");
+                icon: @image-url("icons/file-new.svg");
+                chosen => { root.after-menu = AfterMenu.new-file; }
+            }
+            if menu.folder: MenuItem {
+                index: menu.folder-row + 1;
+                label: @tr("New folder…");
+                icon: @image-url("icons/folder-new.svg");
+                chosen => { root.after-menu = AfterMenu.new-folder; }
+            }
+            if menu.folder: MenuItem {
+                index: menu.folder-row + 2;
+                label: @tr("Upload files…");
+                icon: @image-url("icons/upload.svg");
+                chosen => { Actions.pick-uploads(root.menu-file.id, false); }
+            }
+            if menu.folder: MenuItem {
+                index: menu.folder-row + 3;
+                label: @tr("Upload folders…");
+                icon: @image-url("icons/folder.svg");
+                chosen => { Actions.pick-uploads(root.menu-file.id, true); }
+            }
+            if menu.folder: MenuItem {
+                index: menu.folder-row + 4;
+                label: @tr("Open terminal here");
+                icon: @image-url("icons/terminal.svg");
+                chosen => { root.after-menu = AfterMenu.terminal; }
+            }
+            if menu.remove: MenuSeparator { }
+            if menu.rename: MenuItem {
+                index: menu.rename-row;
+                label: @tr("Rename…");
+                icon: @image-url("icons/rename.svg");
+                chosen => { root.after-menu = AfterMenu.rename; }
+            }
+            if menu.remove: MenuItem {
+                index: menu.remove-row;
+                label: @tr("Delete…");
+                icon: @image-url("icons/trash.svg");
+                danger: true;
+                chosen => { root.after-menu = AfterMenu.remove; }
+            }
+        }
+        if OpenMenu.sub >= 0: MenuCard {
+            x: menu.sub-x;
+            y: menu.sub-y;
+            width: menu.card-width;
+            if menu.archive: MenuItem {
+                index: OpenMenu.first-of-sub;
+                label: @tr("Unpack here");
+                icon: @image-url("icons/unpack.svg");
+                chosen => { Actions.extract-file(root.menu-file.id, false); }
+            }
+            if menu.archive && menu.holds-many: MenuItem {
+                index: OpenMenu.first-of-sub + 1;
+                label: @tr("Unpack to /{}/", root.menu-file.own-folder);
+                icon: @image-url("icons/folder.svg");
+                chosen => { Actions.extract-file(root.menu-file.id, true); }
+            }
+            if menu.archive: MenuItem {
+                index: OpenMenu.first-of-sub + (menu.holds-many ? 2 : 1);
+                label: @tr("Unpack to…");
+                icon: @image-url("icons/move.svg");
+                chosen => { root.after-menu = AfterMenu.unpack; }
+            }
+            if menu.archive && menu.holds-many: MenuItem {
+                index: OpenMenu.first-of-sub + 3;
+                label: @tr("Show content");
+                icon: @image-url("icons/list.svg");
+                chosen => { Actions.look-into(root.menu-file.id); }
+            }
+            if !menu.archive: MenuItem {
+                index: OpenMenu.first-of-sub;
+                label: @tr("Pack into .zip");
+                icon: @image-url("icons/archive.svg");
+                chosen => { Actions.pack-files(root.menu-file.id, false); }
+            }
+            if !menu.archive: MenuItem {
+                index: OpenMenu.first-of-sub + 1;
+                label: @tr("Pack into .tar.gz");
+                icon: @image-url("icons/archive.svg");
+                chosen => { Actions.pack-files(root.menu-file.id, true); }
+            }
         }
     }
 
-    function move(direction: FileMove) {
-        root.reveal(Actions.move-in-files(direction, max(1, floor(list.visible-height / Theme.row) - 1)));
+    // Brings a new file into sight.
+    property <int> reveals: State.reveals;
+    changed reveals => { root.reveal(State.reveal-row); }
+
+    // Near the ends of the list a drag moves it.
+    Timer {
+        interval: 60ms;
+        property <length> place: Drag.y - list.absolute-position.y;
+        running: Drag.active && Drag.x < root.absolute-position.x + root.width
+            && ((self.place > 0px && self.place < Theme.row && list.content-y < 0px)
+                || (self.place > list.visible-height - Theme.row && self.place < list.visible-height
+                    && list.content-y + list.content-height > list.visible-height));
+        triggered => {
+            list.content-y = self.place < list.visible-height / 2 ? min(0px, list.content-y + Theme.row / 2)
+                : max(list.visible-height - list.content-height, list.content-y - Theme.row / 2);
+        }
+    }
+
+    function move(direction: FileMove, more: bool) {
+        root.reveal(Actions.move-in-files(direction, max(1, floor(list.visible-height / Theme.row) - 1), more));
     }
 
     VerticalLayout {
@@ -272,24 +533,40 @@ export component FilesPane inherits Rectangle {
                         root.open-menu(State.files[root.menu-row], list.absolute-position.x + 60px,
                             list.absolute-position.y + list.content-y + (root.menu-row + 1) * Theme.row);
                     }
+                } else if event.text == Key.Delete {
+                    root.menu-row = Actions.select-row();
+                    if root.menu-row >= 0 && (State.files[root.menu-row].can-remove || State.file.count > 1) {
+                        root.requested(AfterMenu.remove, State.files[root.menu-row]);
+                    }
+                } else if event.text == Key.F2 {
+                    root.menu-row = Actions.select-row();
+                    if root.menu-row >= 0 && State.files[root.menu-row].can-remove {
+                        root.requested(AfterMenu.rename, State.files[root.menu-row]);
+                    }
                 } else if event.text == Key.UpArrow {
-                    root.move(FileMove.up);
+                    root.move(FileMove.up, event.modifiers.shift);
                 } else if event.text == Key.DownArrow {
-                    root.move(FileMove.down);
+                    root.move(FileMove.down, event.modifiers.shift);
                 } else if event.text == Key.LeftArrow {
-                    root.move(FileMove.out);
+                    root.move(FileMove.out, false);
                 } else if event.text == Key.RightArrow {
-                    root.move(FileMove.into);
+                    root.move(FileMove.into, false);
                 } else if event.text == Key.PageUp {
-                    root.move(FileMove.page-up);
+                    root.move(FileMove.page-up, event.modifiers.shift);
                 } else if event.text == Key.PageDown {
-                    root.move(FileMove.page-down);
+                    root.move(FileMove.page-down, event.modifiers.shift);
                 } else if event.text == Key.Home {
-                    root.move(FileMove.first);
+                    root.move(FileMove.first, event.modifiers.shift);
                 } else if event.text == Key.End {
-                    root.move(FileMove.last);
+                    root.move(FileMove.last, event.modifiers.shift);
                 } else if event.text == Key.Return || (event.text == Key.Space && self.typed == "") {
-                    Actions.toggle-folder(State.file.id);
+                    if State.file.can-edit {
+                        Actions.edit-file(State.file.id);
+                    } else if State.file.archive {
+                        Actions.look-into(State.file.id);
+                    } else {
+                        Actions.toggle-folder(State.file.id);
+                    }
                 } else if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
                     || event.text == Key.F5 || event.text == Key.Shift {
                     return reject;
@@ -310,10 +587,11 @@ export component FilesPane inherits Rectangle {
                         Actions.select-file(file.id);
                     }
                     menu-requested(x, y) => { root.open-menu(file, x, y); }
+                    dragged(x, y) => { Actions.drag-within(file.id, root.file-at(x, y)); }
                 }
             }
         }
-        if State.download.name != "": DownloadStrip { }
+        if State.work.name != "": WorkStrip { }
     }
 }
 
@@ -325,7 +603,11 @@ export component FileDetails inherits Rectangle {
         spacing: 14px;
         accessible-role: groupbox;
         accessible-label: State.file.name;
-        VerticalLayout {
+        if State.file.count > 1: Heading {
+            text: @tr("Selected: {}", State.file.count);
+            font-size: Theme.title;
+        }
+        if State.file.count <= 1: VerticalLayout {
             spacing: 2px;
             Heading {
                 text: State.file.name;
@@ -339,7 +621,7 @@ export component FileDetails inherits Rectangle {
                 accessible-label: @tr("Path");
             }
         }
-        HorizontalLayout {
+        if State.file.count <= 1: HorizontalLayout {
             alignment: start;
             spacing: 16px;
             VerticalLayout {
@@ -357,6 +639,22 @@ export component FileDetails inherits Rectangle {
                     text: State.file.modified;
                     font-size: Theme.small;
                 }
+            }
+        }
+        if State.file.count <= 1 && State.file.can-edit: HorizontalLayout {
+            alignment: start;
+            TextButton {
+                label: @tr("Edit");
+                icon: @image-url("icons/edit.svg");
+                clicked => { Actions.edit-file(State.file.id); }
+            }
+        }
+        if State.file.count <= 1 && State.file.archive: HorizontalLayout {
+            alignment: start;
+            TextButton {
+                label: @tr("Show content");
+                icon: @image-url("icons/list.svg");
+                clicked => { Actions.look-into(State.file.id); }
             }
         }
     }

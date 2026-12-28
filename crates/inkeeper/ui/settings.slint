@@ -1,5 +1,6 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Label, Muted, Icon, Pressable, TextButton } from "controls.slint";
+import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { State, Actions } from "state.slint";
@@ -59,7 +60,7 @@ component Appearance inherits VerticalLayout {
     }
 }
 
-component Downloads inherits VerticalLayout {
+component Files inherits VerticalLayout {
     alignment: start;
     spacing: 12px;
     Setting {
@@ -72,6 +73,125 @@ component Downloads inherits VerticalLayout {
     Muted {
         text: State.downloads-folder;
         wrap: char-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        // The box lines up with the texts.
+        padding-left: -6px;
+        CheckBox {
+            label: @tr("Ask before dragged files are copied or moved");
+            checked: State.asks-before-drop;
+            toggled(asks) => { Actions.choose-asking(asks); }
+        }
+    }
+}
+
+component Agents inherits Rectangle {
+    // Long enough to be read.
+    property <bool> copied;
+    // The way to the clipboard of the system.
+    clipboard := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        accessible-role: none;
+    }
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+    // Agents come and go while the settings are open.
+    Timer {
+        interval: 2s;
+        triggered => { Actions.look-for-agents(); }
+    }
+    init => { Actions.look-for-agents(); }
+
+    ScrollView {
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: parent.visible-width;
+            alignment: start;
+            padding-right: 14px;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Heading { text: @tr("Connected agents"); }
+                    }
+                    TextButton {
+                        label: root.copied ? @tr("Copied") : @tr("Copy instruction");
+                        icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
+                        clicked => {
+                            clipboard.text = @tr("Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run the command below. Any other MCP client starts the same program over stdio, without arguments.")
+                                + "\n\n" + State.agent-command + "\n\n"
+                                + @tr("Then start a new conversation and call list_servers.");
+                            clipboard.select-all();
+                            clipboard.copy();
+                            root.copied = true;
+                        }
+                    }
+                }
+                if State.agents.length == 0: Muted {
+                    text: @tr("None right now. Give your agent the instruction, and it connects by itself.");
+                    wrap: word-wrap;
+                }
+                for agent in State.agents: HorizontalLayout {
+                    spacing: 8px;
+                    accessible-role: list-item;
+                    accessible-label: agent.name;
+                    accessible-description: agent.server;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.good;
+                        }
+                    }
+                    Label {
+                        text: agent.name;
+                        overflow: elide;
+                    }
+                    Muted {
+                        horizontal-stretch: 1;
+                        text: agent.server == "" ? "" : @tr("last on {}", agent.server);
+                        overflow: elide;
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            VerticalLayout {
+                spacing: 4px;
+                Heading { text: @tr("What agents may do"); }
+                Muted {
+                    text: @tr("Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well.");
+                    wrap: word-wrap;
+                }
+            }
+            for server in State.servers: Setting {
+                label: server.name;
+                Select {
+                    width: 180px;
+                    label: @tr("Agents on {}", server.name);
+                    options: [@tr("Nothing"), @tr("Only read"), @tr("Everything")];
+                    current: server.agents;
+                    chosen(i) => { Actions.choose-access(server.id, i); }
+                }
+            }
+            if State.servers.length == 0: Muted { text: @tr("There is no server yet."); }
+        }
     }
 }
 
@@ -97,10 +217,16 @@ export component SettingsDialog inherits Dialog {
                 clicked => { root.tab = 0; }
             }
             Tab {
-                label: @tr("Downloads");
-                icon: @image-url("icons/download.svg");
+                label: @tr("Files");
+                icon: @image-url("icons/folder.svg");
                 selected: root.tab == 1;
                 clicked => { root.tab = 1; }
+            }
+            Tab {
+                label: @tr("Agents (MCP)");
+                icon: @image-url("icons/agent.svg");
+                selected: root.tab == 2;
+                clicked => { root.tab = 2; }
             }
         }
         Rectangle {
@@ -108,6 +234,7 @@ export component SettingsDialog inherits Dialog {
             background: Theme.border;
         }
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
-        if root.tab == 1: Downloads { horizontal-stretch: 1; }
+        if root.tab == 1: Files { horizontal-stretch: 1; }
+        if root.tab == 2: Agents { horizontal-stretch: 1; }
     }
 }

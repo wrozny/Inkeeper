@@ -1,0 +1,346 @@
+import { Theme } from "theme.slint";
+import { Icon, IconButton, Label, Muted, Pressable, TextButton } from "controls.slint";
+import { Menu, MenuItem, MenuSeparator } from "menu.slint";
+import { State, Actions, Link, TerminalTab } from "state.slint";
+
+component TabButton inherits Pressable {
+    in property <TerminalTab> about;
+    in property <int> number;
+    callback closed();
+    height: 28px;
+    width: 180px;
+    label: root.about.title != "" ? root.about.title : @tr("Terminal {}", root.number);
+    accessible-role: tab;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 2px;
+        spacing: 6px;
+        Label {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: root.about.ended ? Theme.muted : Theme.text;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 22px;
+                height: 22px;
+                label: @tr("Close {}", root.label);
+                icon: @image-url("icons/close.svg");
+                explain: false;
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+component Screen inherits Rectangle {
+    property <length> cell: measure.preferred-width / 20;
+    property <length> line: 18px;
+    property <int> columns: max(2, floor((root.width - 26px) / root.cell));
+    property <int> lines: max(1, floor((root.height - 8px) / root.line));
+    property <string> size: root.columns + "x" + root.lines;
+    property <length> menu-x;
+    property <length> menu-y;
+    changed size => { Actions.resize-terminal(root.columns, root.lines); }
+    init => {
+        Actions.resize-terminal(root.columns, root.lines);
+        keys.focus();
+    }
+    public function start() {
+        keys.focus();
+    }
+
+    function copy() {
+        clipboard.text = Actions.take-selection();
+        if clipboard.text != "" {
+            clipboard.select-all();
+            clipboard.copy();
+        }
+    }
+    function paste() {
+        clipboard.text = "";
+        clipboard.paste();
+        Actions.paste-in-terminal(clipboard.text);
+        clipboard.text = "";
+        keys.focus();
+    }
+
+    clip: true;
+    background: Theme.board;
+
+    measure := Text {
+        visible: false;
+        text: "00000000000000000000";
+        font-family: Theme.mono;
+        font-size: Theme.body;
+    }
+    // The way to the clipboard of the system.
+    clipboard := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        accessible-role: none;
+    }
+
+    keys := FocusScope {
+        accessible-role: text-input;
+        accessible-label: @tr("Terminal");
+        accessible-value: root.size;
+        // Before the window can take it for the next control or a shortcut.
+        capture-key-pressed(event) => {
+            if event.modifiers.control && event.text == "`" {
+                return reject;
+            }
+            if event.modifiers.control && !event.modifiers.alt {
+                // Without a selection Ctrl+C stops the program, as everywhere.
+                if (event.text == "c" || event.text == "C") && (event.modifiers.shift || State.terminal-paint.chosen) {
+                    root.copy();
+                    return accept;
+                }
+                if event.text == "v" || event.text == "V" {
+                    root.paste();
+                    return accept;
+                }
+            }
+            if event.modifiers.shift && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                Actions.page-terminal(event.text == Key.PageUp);
+                return accept;
+            }
+            if event.modifiers.shift && event.text == Key.Insert {
+                root.paste();
+                return accept;
+            }
+            Actions.terminal-key({
+                text: event.text, control: event.modifiers.control, alt: event.modifiers.alt, shift: event.modifiers.shift
+            }) ? accept : reject
+        }
+
+        touch := TouchArea {
+            property <length> wheel;
+            property <int> clicks;
+            property <float> at-column: (self.mouse-x - 12px) / root.cell;
+            property <int> at-line: floor((self.mouse-y - 4px) / root.line);
+            mouse-cursor: MouseCursor.text;
+            again := Timer {
+                interval: 400ms;
+                running: false;
+                triggered => {
+                    self.running = false;
+                    touch.clicks = 0;
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                    if event.button == PointerEventButton.left {
+                        self.clicks = mod(self.clicks, 3) + 1;
+                        again.running = false;
+                        again.running = true;
+                        Actions.select-in-terminal(self.at-column, self.at-line, self.clicks);
+                    }
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                    root.menu-x = self.mouse-x;
+                    root.menu-y = self.mouse-y;
+                    menu.show();
+                }
+            }
+            moved => {
+                if self.pressed {
+                    self.clicks = 1;
+                    Actions.select-in-terminal(self.at-column, self.at-line, 0);
+                }
+            }
+            scroll-event(event) => {
+                self.wheel += event.delta-y;
+                if abs(self.wheel) >= root.line {
+                    Actions.scroll-terminal(self.wheel > 0px ? floor(self.wheel / root.line) : ceil(self.wheel / root.line));
+                    self.wheel = 0px;
+                }
+                accept
+            }
+        }
+        for line[at] in State.terminal-lines: row := Rectangle {
+            x: 12px;
+            y: 4px + at * root.line;
+            width: root.columns * root.cell;
+            height: root.line;
+            accessible-role: text;
+            accessible-label: line.text;
+            for run in line.runs: Rectangle {
+                x: run.column * root.cell;
+                width: run.columns * root.cell;
+                height: root.line;
+                background: run.paper;
+                Text {
+                    x: 0px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: run.text;
+                    color: run.ink;
+                    font-family: Theme.mono;
+                    font-size: Theme.body;
+                    font-weight: run.bold ? 700 : 400;
+                    accessible-role: none;
+                }
+                if run.underline: Rectangle {
+                    y: parent.height - 2px;
+                    height: 1px;
+                    background: run.ink;
+                }
+            }
+        }
+        if State.terminal-paint.column >= 0: Rectangle {
+            x: 12px + State.terminal-paint.column * root.cell;
+            y: 4px + State.terminal-paint.line * root.line;
+            width: root.cell;
+            height: root.line;
+            // Without the focus only its outline shows, as in other terminals.
+            background: keys.has-focus ? Theme.text.with-alpha(45%) : transparent;
+            border-width: 1px;
+            border-color: Theme.text;
+        }
+        // Where in the history the screen is.
+        if State.terminal-paint.history > 0: Rectangle {
+            property <float> all: State.terminal-paint.history + root.lines;
+            x: parent.width - 9px;
+            width: 5px;
+            height: max(24px, parent.height * root.lines / self.all);
+            y: (parent.height - self.height) * (State.terminal-paint.history - State.terminal-paint.offset) / State.terminal-paint.history;
+            border-radius: 2.5px;
+            background: Theme.pressed;
+        }
+        menu := Menu {
+            x: root.menu-x;
+            y: root.menu-y;
+            rows: 3;
+            MenuItem {
+                index: 0;
+                label: @tr("Copy");
+                icon: @image-url("icons/copy.svg");
+                chosen => { root.copy(); }
+            }
+            MenuItem {
+                index: 1;
+                label: @tr("Paste");
+                icon: @image-url("icons/paste.svg");
+                chosen => { root.paste(); }
+            }
+            MenuItem {
+                index: 2;
+                label: @tr("Select all");
+                icon: @image-url("icons/select-all.svg");
+                chosen => { Actions.select-all-in-terminal(); }
+            }
+        }
+    }
+}
+
+// Below the middle of the window. Each tab is a shell of its own.
+export component TerminalPanel inherits Rectangle {
+    callback closed();
+    // A program in the terminal gets the keys again.
+    public function take-focus() {
+        asked += 1;
+    }
+    private property <int> asked;
+    background: Theme.panel;
+
+    VerticalLayout {
+        // With a place of its own it does not size the panel.
+        x: 0px;
+        width: root.width;
+        height: root.height;
+        HorizontalLayout {
+            height: 36px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 4px;
+            Flickable {
+                horizontal-stretch: 1;
+                content-width: max(self.width, tabs.preferred-width);
+                interactive: false;
+                tabs := HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    for tab[i] in State.terminals: VerticalLayout {
+                        alignment: center;
+                        TabButton {
+                            about: tab;
+                            number: i + 1;
+                            // One that is too narrow to be read is still there to be clicked.
+                            width: min(180px, max(70px, (root.width - 90px) / State.terminals.length - 4px));
+                            selected: tab.id == State.terminal;
+                            clicked => {
+                                Actions.open-terminal(tab.id);
+                                root.take-focus();
+                            }
+                            closed => { Actions.close-terminal(tab.id); }
+                        }
+                    }
+                }
+            }
+            if State.link == Link.connected: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("New terminal");
+                    icon: @image-url("icons/plus.svg");
+                    clicked => {
+                        Actions.new-terminal(0);
+                        root.take-focus();
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    label: @tr("Hide terminal");
+                    icon: @image-url("icons/chevron.svg");
+                    clicked => { root.closed(); }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if State.terminal != 0: Screen {
+                property <int> asked: root.asked;
+                changed asked => { self.start(); }
+            }
+            if State.terminal == 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Muted {
+                    horizontal-alignment: center;
+                    text: State.link == Link.connected ? @tr("No terminal is open.") : @tr("A terminal needs a connection to the server.");
+                }
+                if State.link == Link.connected: HorizontalLayout {
+                    alignment: center;
+                    TextButton {
+                        label: @tr("New terminal");
+                        icon: @image-url("icons/terminal.svg");
+                        clicked => {
+                            Actions.new-terminal(0);
+                            root.take-focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for tab in State.terminals: Rectangle {
+        // Says why nothing happens any more.
+        if tab.id == State.terminal && tab.ended: Rectangle {
+            x: parent.width - self.width - 20px;
+            y: root.height - self.height - 10px;
+            width: ended.preferred-width + 24px;
+            height: 28px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.border;
+            ended := Muted { text: @tr("Ended with the connection"); }
+        }
+    }
+}

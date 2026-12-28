@@ -13,6 +13,8 @@ pub struct Settings {
     pub language: String,
     /// Where downloads go; empty until one is chosen, which means the downloads folder of Windows.
     pub downloads: PathBuf,
+    /// What is dragged is copied and moved at once, without a question.
+    pub drop_without_asking: bool,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,

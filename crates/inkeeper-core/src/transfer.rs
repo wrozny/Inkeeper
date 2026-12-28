@@ -15,7 +15,7 @@ use tokio::task::block_in_place;
 
 /// How much is read at once, and how many such parts of a file are on their way. More of them make
 /// up for a line with a long way.
-const PART: usize = 32 * 1024;
+pub(crate) const PART: usize = 32 * 1024;
 const PARTS: usize = 32;
 const FILES: usize = 4;
 
@@ -98,14 +98,33 @@ pub async fn download(
         let draft = Draft(place);
         // The copy owns the open file, so it is closed before the draft is renamed or removed.
         copy(files, path, entry.size, file, progress).await?;
-        // Renaming would replace a file, so an empty one takes the name first.
-        let path = unique(to, &name, true, |path| File::create_new(path))?.0;
-        if let Err(error) = fs::rename(&draft.0, &path) {
-            let _ = fs::remove_file(&path);
-            return Err(error.into());
-        }
+        let path = settle(&draft.0, to, &name)?;
         Ok(Copied { path, skipped: 0 })
     }
+}
+
+/// Gives a finished file its name, or the next free one.
+fn settle(draft: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+    // Renaming would replace a file, so an empty one takes the name first.
+    let path = unique(to, name, true, |path| File::create_new(path))?.0;
+    fs::rename(draft, &path).inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })?;
+    Ok(path)
+}
+
+/// Moves a finished file into a folder, perhaps on another disk.
+pub(crate) fn bring(from: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(to)?;
+    if let Ok(path) = settle(from, to, name) {
+        return Ok(path);
+    }
+    let draft = unique(to, &format!("{name}.inkeeper-part"), false, |path| {
+        File::create_new(path)
+    })?;
+    let draft = Draft(draft.0);
+    fs::copy(from, &draft.0)?;
+    settle(&draft.0, to, name)
 }
 
 struct Job {
@@ -184,11 +203,11 @@ async fn download_folder(
 
 /// Copies the content of one file. Its size is only a hint: the file may be growing, and those the
 /// system makes up in `/proc` claim to be empty.
-async fn copy(
+pub(crate) async fn copy(
     files: &Files,
     path: &[u8],
     size: u64,
-    mut to: File,
+    mut to: impl Write,
     progress: &Progress,
 ) -> Result<(), Failure> {
     let handle = files.open_file(path).await?;
@@ -216,14 +235,12 @@ async fn copy(
     Ok(())
 }
 
-/// Makes something under this name, or under the next free one like `name (2)`. With `file` the
-/// number goes before the ending.
-fn unique<T>(
-    folder: &Path,
-    name: &str,
-    file: bool,
-    make: impl Fn(&Path) -> io::Result<T>,
-) -> io::Result<(PathBuf, T)> {
+/// A name, or from the second one on the name with a number like `name (2)`. That of a `file` goes
+/// before the ending.
+pub(crate) fn numbered(name: &str, number: usize, file: bool) -> String {
+    if number == 1 {
+        return name.to_owned();
+    }
     let (stem, ending) = match name.rfind('.') {
         Some(dot) if file && dot > 0 => {
             let dot = if name[..dot].ends_with(".tar") && dot > 4 {
@@ -235,13 +252,20 @@ fn unique<T>(
         }
         _ => (name, ""),
     };
+    format!("{stem} ({number}){ending}")
+}
+
+/// Makes something under this name, or under the next free one like `name (2)`. With `file` the
+/// number goes before the ending.
+fn unique<T>(
+    folder: &Path,
+    name: &str,
+    file: bool,
+    make: impl Fn(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
     let mut number = 1;
     loop {
-        let path = if number == 1 {
-            folder.join(name)
-        } else {
-            folder.join(format!("{stem} ({number}){ending}"))
-        };
+        let path = folder.join(numbered(name, number, file));
         match make(&path) {
             Ok(made) => return Ok((path, made)),
             // Windows refuses instead when a folder has the name of the file.
@@ -348,7 +372,9 @@ mod tests {
             path.file_name().unwrap().to_str().unwrap().to_owned()
         };
         assert_eq!(made("a.txt"), "a.txt");
-        assert_eq!(made("A.txt"), "A (2).txt");
+        // To Windows this is the same name.
+        let same = if cfg!(windows) { "A" } else { "a" };
+        assert_eq!(made(&format!("{same}.txt")), format!("{same} (2).txt"));
         assert_eq!(made("a.txt"), "a (3).txt");
         assert_eq!(made("b.tar.gz"), "b.tar.gz");
         assert_eq!(made("b.tar.gz"), "b (2).tar.gz");

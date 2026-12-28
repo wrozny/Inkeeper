@@ -248,11 +248,17 @@ async fn log_in(handle: &mut client::Handle<Client>, user: &str, key: Key) -> Re
     }
 }
 
-/// The SSH agent of Windows, if it runs and has this key.
-async fn agent_with(
-    key: &PublicKey,
-) -> Option<AgentClient<tokio::net::windows::named_pipe::NamedPipeClient>> {
+#[cfg(windows)]
+type AgentStream = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(unix)]
+type AgentStream = tokio::net::UnixStream;
+
+/// The SSH agent of this computer, if it runs and has this key.
+async fn agent_with(key: &PublicKey) -> Option<AgentClient<AgentStream>> {
+    #[cfg(windows)]
     let connect = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent");
+    #[cfg(unix)]
+    let connect = AgentClient::connect_env();
     let mut agent = timeout(Duration::from_secs(2), connect).await.ok()?.ok()?;
     let has_key = agent.request_identities().await.ok()?.iter().any(|identity| {
         matches!(identity, AgentIdentity::PublicKey { key: known, .. } if known.key_data() == key.key_data())

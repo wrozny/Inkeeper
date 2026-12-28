@@ -1,15 +1,21 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod downloads;
+mod drag_in;
+#[cfg(windows)]
+mod drag_out;
+#[cfg(windows)]
+mod explorer;
 mod language;
 mod link;
+mod screen;
 mod shell;
 mod toasts;
 mod tree;
+mod work;
 
 use shell::Shell;
-use slint::ComponentHandle;
+use slint::{CloseRequestResponse, ComponentHandle};
 use std::cell::RefCell;
 
 slint::include_modules!();
@@ -25,13 +31,25 @@ fn with_shell<T: Default>(action: impl FnOnce(&mut Shell) -> T) -> T {
         .unwrap_or_default()
 }
 
+/// Files were dropped on another window, and now there is a question in this one.
+#[cfg(windows)]
+fn come_to_front() {
+    use slint::winit_030::WinitWindowAccessor;
+    let app = with_shell(|shell| shell.app());
+    if let Some(app) = app {
+        app.window()
+            .with_winit_window(|window| window.focus_window());
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let app = App::new()?;
     SHELL.set(Some(Shell::new(&app)));
+    std::thread::spawn(inkeeper_core::pack::tidy_up);
     connect(&app);
     app.run()?;
     // Says goodbye to the server before the program ends.
-    with_shell(Shell::disconnect);
+    with_shell(Shell::close);
     SHELL.take();
     Ok(())
 }
@@ -46,7 +64,18 @@ fn connect(app: &App) {
         }
     });
 
+    // Closed by Windows, for example with Alt+F4.
+    app.window().on_close_requested(|| {
+        if with_shell(|s| s.may_quit()) {
+            CloseRequestResponse::HideWindow
+        } else {
+            CloseRequestResponse::KeepWindowShown
+        }
+    });
+
+    drag_in::listen(app);
     let actions = app.global::<Actions>();
+    actions.on_may_quit(|| with_shell(|s| s.may_quit()));
     actions.on_choose_language(|place| with_shell(|s| s.choose_language(place as usize)));
     actions.on_choose_theme(|place| with_shell(|s| s.choose_theme(place as usize)));
     actions.on_toast_action(|id| with_shell(|s| s.toast_action(id)));
@@ -69,10 +98,112 @@ fn connect(app: &App) {
     });
     actions.on_select_row(|| with_shell(|s| s.select_row()));
     actions.on_toggle_folder(|id| with_shell(|s| s.toggle_folder(id as u32)));
-    actions.on_move_in_files(|key, page| with_shell(|s| s.move_in_files(key, page as usize)));
+    actions.on_select_more(|id, range| {
+        with_shell(|s| {
+            s.select_more(id as u32, range);
+        })
+    });
+    actions.on_move_in_files(|key, page, more| {
+        with_shell(|s| s.move_in_files(key, page as usize, more))
+    });
     actions.on_search_files(|text| with_shell(|s| s.search_files(&text)));
-    actions.on_download_file(|id| with_shell(|s| s.download_file(id as u32)));
-    actions.on_cancel_download(|| with_shell(Shell::cancel_download));
+    actions.on_download_files(|id| with_shell(|s| s.download_files(id as u32)));
+    actions.on_remove_files(|id| with_shell(|s| s.remove_files(id as u32)));
+    actions.on_extract_file(|id, own| with_shell(|s| s.extract_file(id as u32, own)));
+    actions.on_pack_files(|id, tar| with_shell(|s| s.pack_files(id as u32, tar)));
+    actions.on_look_into(|id| with_shell(|s| s.look_into(id as u32)));
+    actions.on_folder_of(|path| match path.rsplit_once('/') {
+        Some(("", _)) | None => "/".into(),
+        Some((folder, _)) => folder.into(),
+    });
+    actions.on_is_folder_name(|name| name.ends_with('/'));
+    actions.on_stop_looking(|| with_shell(Shell::stop_looking));
+    actions.on_install_tool(|password| with_shell(|s| s.install_tool(password.into())));
+    actions.on_use_name(|id, kind, text| with_shell(|s| s.use_name(id as u32, kind, &text)));
+    actions.on_drag_within(|id, over| with_shell(|s| s.drag_within(id as u32, over as u32)));
+    actions.on_drop_within(|id| with_shell(|s| s.drop_within(id as u32)));
+    actions.on_drag_ended(|| with_shell(|s| s.drag_ended()));
+    actions.on_answer_drop(|yes, never| with_shell(|s| s.answer_drop(yes, never)));
+    actions.on_choose_asking(|asks| with_shell(|s| s.choose_asking(asks)));
+    actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
+    #[cfg(windows)]
+    actions.on_drag_out({
+        let app = app.as_weak();
+        move |id| {
+            if let Some(app) = app.upgrade() {
+                drag_in::watch(&app, id as u32);
+            }
+            with_shell(|s| s.drag_out(id as u32));
+            // From now on the mouse belongs to Windows, so nobody else tells that the button is up.
+            // Outside of everything, because it is no click.
+            let app = app.clone();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(app) = app.upgrade() {
+                    let window = app.window();
+                    let position = slint::LogicalPosition::new(-100., -100.);
+                    window.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                        position,
+                        button: slint::platform::PointerEventButton::Left,
+                    });
+                    window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+                }
+            });
+        }
+    });
+    actions.on_cancel_work(|| with_shell(Shell::cancel_work));
+
+    actions.on_look_for_agents(|| with_shell(|s| s.look_for_agents()));
+    actions.on_choose_access(|id, place| with_shell(|s| s.choose_access(id as u32, place)));
+
+    actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));
+    actions.on_save_file(|text, anyway, admin, password| {
+        with_shell(|s| {
+            // The question what to do with the text may have been closed without an answer.
+            s.stay();
+            s.save_file(text.into(), anyway, admin, password.into())
+        })
+    });
+    actions.on_save_and_go_on(|text| with_shell(|s| s.save_and_go_on(text.into())));
+    actions.on_drop_and_go_on(|| with_shell(Shell::drop_and_go_on));
+    actions.on_stay(|| with_shell(Shell::stay));
+    actions.on_reload_file(|| with_shell(Shell::reload_file));
+    actions.on_close_file(|| with_shell(Shell::close_file));
+    actions.on_find(|text, wanted, from, back| {
+        let found = shell::find(&text, &wanted, from.max(0) as usize, back);
+        found.map_or(Found { start: -1, end: -1 }, |(start, end)| Found {
+            start: start as i32,
+            end: end as i32,
+        })
+    });
+    actions.on_insert_tab(|text, start, end| {
+        let (start, end) = (start.max(0) as usize, end.max(0) as usize);
+        match (text.get(..start), text.get(end..)) {
+            (Some(before), Some(after)) => format!("{before}\t{after}").into(),
+            _ => text,
+        }
+    });
+    actions.on_count_lines(|text| text.matches('\n').count() as i32 + 1);
+    actions.on_line_numbers(|first, count| {
+        let numbers: String = (first..first + count)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        numbers.trim_end().into()
+    });
+
+    actions.on_new_terminal(|id| with_shell(|s| s.new_terminal(id as u32)));
+    actions.on_open_terminal(|id| with_shell(|s| s.open_terminal(id)));
+    actions.on_close_terminal(|id| with_shell(|s| s.close_terminal(id)));
+    actions.on_resize_terminal(|columns, lines| with_shell(|s| s.resize_terminal(columns, lines)));
+    actions.on_terminal_key(|key| with_shell(|s| s.terminal_key(key)));
+    actions.on_paste_in_terminal(|text| with_shell(|s| s.paste_in_terminal(&text)));
+    actions.on_scroll_terminal(|lines| with_shell(|s| s.scroll_terminal(lines)));
+    actions.on_page_terminal(|up| with_shell(|s| s.page_terminal(up)));
+    actions.on_select_in_terminal(|column, line, clicks| {
+        with_shell(|s| s.select_in_terminal(column, line, clicks))
+    });
+    actions.on_select_all_in_terminal(|| with_shell(Shell::select_all_in_terminal));
+    actions.on_take_selection(|| with_shell(Shell::take_selection).into());
+    actions.on_draw_terminal(|| with_shell(Shell::draw_terminal));
     actions.on_pick_downloads(|| with_shell(Shell::pick_downloads));
     actions.on_refresh_files(|| with_shell(Shell::refresh_files));
 }
