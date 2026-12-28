@@ -885,6 +885,8 @@ def window_editor(env):
     window.shows("Not saved")
     window.shortcut("s")
     window.wait(lambda: note.read_bytes() == b"xone\r\ntwo\r\n")
+    # While it is still saving, the next save would be left out.
+    window.hides("Saving…")
     window.hides("Not saved")
 
     window.shortcut("f")
@@ -901,6 +903,7 @@ def window_editor(env):
     window.click("Save anyway")
     window.wait(lambda: note.read_bytes() == b"xone\r\n2\t\r\n")
     window.hides("Save anyway")
+    window.hides("Saving…")
 
     # Opening another one asks, and so does closing the window.
     window.key("y")
