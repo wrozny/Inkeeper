@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
 use tokio::task::block_in_place;
 
@@ -24,6 +24,8 @@ const FILES: usize = 4;
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
+    /// Which part of a longer work this is, for those that have several.
+    pub step: AtomicU32,
 }
 
 #[derive(Debug)]

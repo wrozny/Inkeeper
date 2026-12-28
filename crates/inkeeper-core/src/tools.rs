@@ -51,6 +51,7 @@ apt-get-unrar) set -- unrar unar libarchive-tools ;;
 apk-unrar) set -- unrar libarchive-tools ;;
 *-unrar) set -- unrar unar bsdtar ;;
 apt-get-xz) set -- xz-utils ;;
+pacman-python3) set -- python ;;
 esac
 works() {
   for one in $works; do has "$one" && return 0; done

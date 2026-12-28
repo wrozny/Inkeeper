@@ -18,3 +18,9 @@ russh-sftp = { version = "4", features = ["raw-string"] }
 # Only packs what is on this computer, or comes from a server that cannot pack it itself.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# Asks which versions there are. Uses the same `ring` as the SSH library.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+
+# Encrypts secrets for the user of this computer.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

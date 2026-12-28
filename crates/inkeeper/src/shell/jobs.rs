@@ -14,6 +14,7 @@ use inkeeper_core::{
     key_files,
     pack::Kind,
     remove,
+    setups::minecraft::Failure as NotSetUp,
     transfer::{self, Progress},
     upload,
 };
@@ -175,6 +176,7 @@ impl Shell {
             let kind = match job {
                 Job::Pack { .. } => ToastKind::PackStopped,
                 Job::Install { .. } => ToastKind::InstallStopped,
+                Job::SetUp { .. } | Job::AddMod { .. } => ToastKind::SetupStopped,
                 _ => ToastKind::ExtractStopped,
             };
             self.toasts.show(kind, readable(&job.path()));
@@ -218,35 +220,47 @@ impl Shell {
                 self.installed(result, job);
                 return self.next_job();
             }
+            Outcome::SetUp(Err(NotSetUp::ToolMissing(tool))) => {
+                self.ask_install(tool, Then::Work(job));
+                return self.next_job();
+            }
             outcome => outcome,
         };
         let path = readable(&job.path());
+        let sets_up = matches!(outcome, Outcome::SetUp(_) | Outcome::ModAdded(_));
         if !matches!(outcome, Outcome::Downloaded(_)) {
             self.refresh_files();
         }
-        let message =
-            match outcome {
-                Outcome::Downloaded(Ok(copied)) => {
-                    let shown = key_files::shown_path(&copied.path);
-                    self.work.finished = Some(copied.path);
-                    Some(match copied.skipped {
-                        0 => (ToastKind::Downloaded, shown),
-                        skipped => (ToastKind::DownloadedPartly, skipped.to_string()),
-                    })
-                }
-                // What is new or gone shows in the tree.
-                Outcome::Uploaded(Ok(sent)) => (sent.skipped > 0)
-                    .then(|| (ToastKind::UploadedPartly, sent.skipped.to_string())),
-                Outcome::Removed(Ok(())) | Outcome::Extracted(Ok(_)) => None,
-                Outcome::Packed(Ok(packed)) => (packed.skipped > 0)
-                    .then(|| (ToastKind::PackedPartly, packed.skipped.to_string())),
-                Outcome::Downloaded(Err(failure)) => Some(not_downloaded(failure, path)),
-                Outcome::Uploaded(Err(failure)) => Some(not_uploaded(failure, &job, path)),
-                Outcome::Removed(Err(failure)) => Some(not_removed(failure, path)),
-                Outcome::Extracted(Err(failure)) => Some(not_extracted(failure, path)),
-                Outcome::Packed(Err(failure)) => Some(not_packed(failure, path)),
-                Outcome::Installed(_) => unreachable!("done above"),
-            };
+        let message = match outcome {
+            Outcome::Downloaded(Ok(copied)) => {
+                let shown = key_files::shown_path(&copied.path);
+                self.work.finished = Some(copied.path);
+                Some(match copied.skipped {
+                    0 => (ToastKind::Downloaded, shown),
+                    skipped => (ToastKind::DownloadedPartly, skipped.to_string()),
+                })
+            }
+            // What is new or gone shows in the tree.
+            Outcome::Uploaded(Ok(sent)) => {
+                (sent.skipped > 0).then(|| (ToastKind::UploadedPartly, sent.skipped.to_string()))
+            }
+            Outcome::Removed(Ok(())) | Outcome::Extracted(Ok(_)) => None,
+            Outcome::Packed(Ok(packed)) => {
+                (packed.skipped > 0).then(|| (ToastKind::PackedPartly, packed.skipped.to_string()))
+            }
+            Outcome::Downloaded(Err(failure)) => Some(not_downloaded(failure, path)),
+            Outcome::Uploaded(Err(failure)) => Some(not_uploaded(failure, &job, path)),
+            Outcome::Removed(Err(failure)) => Some(not_removed(failure, path)),
+            Outcome::Extracted(Err(failure)) => Some(not_extracted(failure, path)),
+            Outcome::Packed(Err(failure)) => Some(not_packed(failure, path)),
+            Outcome::SetUp(Ok(made)) => Some((ToastKind::SetupDone, made.about.name)),
+            Outcome::ModAdded(Ok(files)) if files.is_empty() => Some((ToastKind::ModThere, path)),
+            Outcome::ModAdded(Ok(files)) => Some((ToastKind::ModsAdded, files.join("\n"))),
+            Outcome::SetUp(Err(failure)) | Outcome::ModAdded(Err(failure)) => {
+                Some(not_set_up(failure, path))
+            }
+            Outcome::Installed(_) => unreachable!("done above"),
+        };
         if let Some((kind, detail)) = message {
             if !matches!(
                 kind,
@@ -254,10 +268,16 @@ impl Shell {
                     | ToastKind::DownloadedPartly
                     | ToastKind::UploadedPartly
                     | ToastKind::PackedPartly
+                    | ToastKind::SetupDone
+                    | ToastKind::ModThere
+                    | ToastKind::ModsAdded
             ) {
                 self.work.failed = Some(job);
             }
             self.toasts.show(kind, detail);
+        }
+        if sets_up {
+            self.look_at_setups();
         }
         self.next_job();
     }
@@ -274,6 +294,7 @@ impl Shell {
                 "".into()
             },
             count: shown.done.min(i32::MAX as u64) as i32,
+            step: shown.step as i32,
             waiting: shown.waiting as i32,
             running: self.work.is_running(),
         });
@@ -321,6 +342,21 @@ fn not_uploaded(failure: upload::Failure, job: &Job, path: String) -> Message {
         Failure::DiskFull => (ToastKind::ServerFull, path),
         Failure::Server(Problem::Other(reason) | Problem::Gone(reason))
         | Failure::Unreadable(reason) => (ToastKind::UploadFailed, with_reason(&path, &reason)),
+    }
+}
+
+fn not_set_up(failure: NotSetUp, name: String) -> Message {
+    match failure {
+        NotSetUp::Offline(_) => (ToastKind::SetupOffline, name),
+        NotSetUp::Key => (ToastKind::SetupKey, name),
+        NotSetUp::Processor(processor) => (ToastKind::SetupProcessor, processor),
+        NotSetUp::NoVersion => (ToastKind::SetupNoVersion, name),
+        NotSetUp::Blocked(names) => (ToastKind::SetupBlocked, names.join("\n")),
+        NotSetUp::DiskFull => (ToastKind::SetupFull, name),
+        NotSetUp::Download(reason) => (ToastKind::SetupDownload, with_reason(&name, &reason)),
+        NotSetUp::Other(reason) | NotSetUp::ToolMissing(reason) | NotSetUp::Gone(reason) => {
+            (ToastKind::SetupFailed, with_reason(&name, &reason))
+        }
     }
 }
 

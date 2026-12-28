@@ -4,7 +4,9 @@ use crate::WorkKind;
 use inkeeper_core::{
     extract,
     files::{Entry, join},
-    pack, remove, tools, transfer, upload,
+    pack, remove,
+    setups::minecraft::{self, Minecraft, Order},
+    tools, transfer, upload,
 };
 use std::{
     collections::VecDeque,
@@ -52,6 +54,18 @@ pub enum Job {
         password: Option<String>,
         then: Box<Then>,
     },
+    /// The key is the one for CurseForge.
+    SetUp {
+        order: Order,
+        key: Option<String>,
+    },
+    /// The name is that of the project.
+    AddMod {
+        to: Box<Minecraft>,
+        project: u32,
+        name: String,
+        key: String,
+    },
 }
 
 /// What a program is installed for.
@@ -69,6 +83,8 @@ pub enum Outcome {
     Extracted(Result<Vec<u8>, extract::Failure>),
     Packed(Result<pack::Packed, extract::Failure>),
     Installed(Result<(), tools::Failure>),
+    SetUp(Result<Minecraft, minecraft::Failure>),
+    ModAdded(Result<Vec<String>, minecraft::Failure>),
 }
 
 impl Job {
@@ -80,6 +96,8 @@ impl Job {
             Self::Extract { .. } => WorkKind::Extract,
             Self::Pack { .. } => WorkKind::Pack,
             Self::Install { .. } => WorkKind::Install,
+            Self::SetUp { .. } => WorkKind::SetUp,
+            Self::AddMod { .. } => WorkKind::AddMod,
         }
     }
 
@@ -91,6 +109,8 @@ impl Job {
             | Self::Extract { path, .. } => path.clone(),
             Self::Pack { folder, name, .. } => join(folder, name),
             Self::Install { tool, .. } => tool.clone().into_bytes(),
+            Self::SetUp { order, .. } => order.name.clone().into_bytes(),
+            Self::AddMod { name, .. } => name.clone().into_bytes(),
             Self::Upload { from, .. } => from.display().to_string().into_bytes(),
         }
     }
@@ -101,7 +121,7 @@ impl Job {
                 let name = from.file_name().unwrap_or(from.as_os_str());
                 name.to_string_lossy().into_owned().into_bytes()
             }
-            Self::Install { tool, .. } => tool.clone().into_bytes(),
+            Self::Install { .. } | Self::SetUp { .. } | Self::AddMod { .. } => self.path(),
             job => inkeeper_core::files::split(&job.path()).1.to_vec(),
         }
     }
@@ -131,6 +151,7 @@ pub struct Shown<'a> {
     /// How much is done in percent, -1 as long as it is unknown.
     pub percent: i32,
     pub done: u64,
+    pub step: u32,
     /// How many wait behind it.
     pub waiting: usize,
 }
@@ -175,7 +196,11 @@ impl Work {
         let alone = |job: &Job| {
             matches!(
                 job,
-                Job::Extract { .. } | Job::Pack { .. } | Job::Install { .. }
+                Job::Extract { .. }
+                    | Job::Pack { .. }
+                    | Job::Install { .. }
+                    | Job::SetUp { .. }
+                    | Job::AddMod { .. }
             )
         };
         alone(front).then(|| self.queue.pop_front()).flatten()
@@ -200,9 +225,10 @@ impl Work {
 
     pub fn shown(&self) -> Option<Shown<'_>> {
         let job = self.queue.front()?;
-        let (mut percent, mut done) = (-1, 0);
+        let (mut percent, mut done, mut step) = (-1, 0, 0);
         if let Some(running) = &self.running {
             done = running.progress.done.load(Ordering::Relaxed);
+            step = running.progress.step.load(Ordering::Relaxed);
             let total = running.progress.total.load(Ordering::Relaxed);
             // A file that grows meanwhile would come to more.
             if let Some(share) = done.saturating_mul(100).checked_div(total) {
@@ -213,6 +239,7 @@ impl Work {
             job,
             percent,
             done,
+            step,
             waiting: self.queue.len() - 1,
         })
     }

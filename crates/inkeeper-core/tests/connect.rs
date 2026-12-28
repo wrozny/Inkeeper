@@ -322,7 +322,11 @@ async fn extract_files(world: &World, connection: &Connection) {
     std::fs::write(home.join("in/top.txt"), "top").unwrap();
     if cfg!(windows) {
         // The script of the server finds this one, because Git for Windows has no unzip.
-        std::fs::write(bin.join("python3"), "#!/bin/sh\nexec python \"$@\"\n").unwrap();
+        std::fs::write(
+            bin.join("python3"),
+            format!("#!/bin/sh\n{}\n", real_python()),
+        )
+        .unwrap();
     }
     std::fs::write(
         home.join("make.py"),
@@ -402,6 +406,15 @@ for name in ["-rf.tar.gz", "it's; touch pwned; '.tar.gz", "$(touch pwned) `touch
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), before);
     assert!(!home.join("pwned").exists());
+}
+
+/// Runs the Python of Windows as that of the server, which would not find it by its name.
+fn real_python() -> String {
+    let say = ["-c", "import sys; print(sys.executable)"];
+    let said = Command::new("python").args(say).output().unwrap();
+    let path = String::from_utf8(said.stdout).unwrap().replace('\\', "/");
+    let act = concat!(env!("CARGO_MANIFEST_DIR"), "/../test-server/python3.py").replace('\\', "/");
+    format!("exec \"{}\" -X utf8 \"{act}\" \"$@\"", path.trim())
 }
 
 /// A program of the server that is not there, or does something else.
@@ -552,7 +565,7 @@ async fn travel_as_zip(world: &World, connection: &Connection) {
         );
         if let Some(fake) = fake {
             if cfg!(windows) {
-                pretend(world, "python3", "exec python \"$@\"");
+                pretend(world, "python3", &real_python());
             } else {
                 std::fs::remove_file(fake).unwrap();
             }

@@ -152,6 +152,18 @@ fn connect(app: &App) {
     });
     actions.on_cancel_work(|| with_shell(Shell::cancel_work));
 
+    actions.on_look_at_setups(|| with_shell(Shell::look_at_setups));
+    actions.on_switch_setup(|folder, on| with_shell(|s| s.switch_setup(&folder, on)));
+    actions.on_find_games(|kind| with_shell(|s| s.find_games(kind as usize)));
+    actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
+    actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
+    actions.on_create_setup(|draft| with_shell(|s| s.create_setup(draft)));
+    actions.on_add_mod(|folder, project, name| {
+        with_shell(|s| s.add_mod(&folder, project as u32, name.into()))
+    });
+    actions.on_save_key(|key| with_shell(|s| s.save_key(&key)));
+    actions.on_forget_key(|| with_shell(Shell::forget_key));
+
     actions.on_look_for_agents(|| with_shell(|s| s.look_for_agents()));
     actions.on_choose_access(|id, place| with_shell(|s| s.choose_access(id as u32, place)));
 

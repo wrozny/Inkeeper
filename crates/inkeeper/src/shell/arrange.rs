@@ -193,9 +193,13 @@ impl Shell {
         };
         self.state(|state| {
             state.set_install(InstallInfo {
-                tool: tool.into(),
+                tool: match tool {
+                    "python3" => "Python".into(),
+                    tool => tool.into(),
+                },
                 name: readable(&name).into(),
                 packs: matches!(then, Then::Work(Job::Pack { .. })),
+                sets_up: matches!(then, Then::Work(Job::SetUp { .. })),
                 asks_password,
                 wrong,
             });

@@ -14,6 +14,16 @@ export global Drag {
     in-out property <length> window-height;
 }
 
+// Where setting something up is right now.
+export global SetupStep {
+    out property <string> text: State.work.step == 1 ? @tr("Downloading Java…")
+        : State.work.step == 2 ? @tr("Downloading the modpack…")
+        : State.work.step == 3 ? @tr("Installing the game…")
+        : State.work.step == 4 ? @tr("Downloading mods…")
+        : State.work.step == 5 ? @tr("Finishing…")
+        : @tr("Preparing…");
+}
+
 // What takes the focus has to wait until the menu is gone, because the menu gives it back.
 export enum AfterMenu { nothing, remove, terminal, new-file, new-folder, rename, unpack }
 
@@ -191,6 +201,8 @@ component WorkStrip inherits Rectangle {
         : State.work.kind == WorkKind.extract ? @tr("Unpacking on the server…")
         : State.work.kind == WorkKind.pack ? @tr("Packing on the server…")
         : State.work.kind == WorkKind.install ? @tr("Installing on the server…")
+        : State.work.kind == WorkKind.set-up && State.work.percent <= 0 ? SetupStep.text
+        : State.work.kind == WorkKind.set-up ? @tr("{0} {1}%", SetupStep.text, State.work.percent)
         : State.work.amount != "" ? @tr("{} so far", State.work.amount)
         : State.work.percent < 0 ? @tr("Starting…")
         : @tr("{}%", State.work.percent);
@@ -199,6 +211,8 @@ component WorkStrip inherits Rectangle {
         : State.work.kind == WorkKind.extract ? @tr("Unpacking {}", State.work.name)
         : State.work.kind == WorkKind.pack ? @tr("Packing {}", State.work.name)
         : State.work.kind == WorkKind.install ? @tr("Installing {}", State.work.name)
+        : State.work.kind == WorkKind.set-up ? @tr("Setting up {}", State.work.name)
+        : State.work.kind == WorkKind.add-mod ? @tr("Adding {}", State.work.name)
         : @tr("Downloading {}", State.work.name);
     height: 58px;
     accessible-role: progress-indicator;

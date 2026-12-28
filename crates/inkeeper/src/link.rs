@@ -1,6 +1,7 @@
 //! Keeps the connection to one server: connects, notices when it is lost and tries again.
 
 use crate::{
+    shell::Shell,
     tree::Wanted,
     with_shell,
     work::{Job, Outcome},
@@ -14,6 +15,7 @@ use inkeeper_core::{
     pack::{download_zip, pack, upload_packed},
     remove::{self, remove},
     servers::Server,
+    setups::minecraft,
     terminal::{self, Input, Size},
     tools,
     transfer::{self, Progress, download},
@@ -92,6 +94,32 @@ impl Link {
             task: None,
             failures: 0,
         }
+    }
+
+    /// Asks something and takes the answer to the window, as long as this connection lasts.
+    pub fn ask<T: Send + 'static>(
+        &self,
+        question: impl Future<Output = T> + Send + 'static,
+        then: impl FnOnce(&mut Shell, T) + Send + 'static,
+    ) {
+        let attempt = self.attempt;
+        self.ask_anyway(question, move |shell, answer| {
+            if shell.is_attempt(attempt) {
+                then(shell, answer);
+            }
+        });
+    }
+
+    /// The same for what has nothing to do with the connection.
+    pub fn ask_anyway<T: Send + 'static>(
+        &self,
+        question: impl Future<Output = T> + Send + 'static,
+        then: impl FnOnce(&mut Shell, T) + Send + 'static,
+    ) {
+        self.runtime.spawn(async move {
+            let answer = question.await;
+            let _ = slint::invoke_from_event_loop(move || with_shell(|shell| then(shell, answer)));
+        });
     }
 
     pub fn change(&self, connection: Arc<Connection>, files: Arc<Files>, change: Change) {
@@ -284,6 +312,16 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
                 tools::install(connection, &tool, password.as_deref()).await,
             );
         }
+        Job::SetUp { order, key } => {
+            let made = minecraft::install(connection, &order, key.as_deref(), progress);
+            return Outcome::SetUp(made.await);
+        }
+        Job::AddMod {
+            to, project, key, ..
+        } => {
+            let added = minecraft::add_mod(connection, &to, project, &key, progress);
+            return Outcome::ModAdded(added.await);
+        }
         _ => {}
     }
     let files = Files::open(connection).await;
@@ -316,7 +354,11 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             Ok(files) => remove(&files, &path, &entry, progress).await,
             Err(problem) => Err(remove::Failure::Gone(format!("{problem:?}"))),
         }),
-        Job::Extract { .. } | Job::Pack { .. } | Job::Install { .. } => {
+        Job::Extract { .. }
+        | Job::Pack { .. }
+        | Job::Install { .. }
+        | Job::SetUp { .. }
+        | Job::AddMod { .. } => {
             unreachable!("done above")
         }
     }
@@ -373,5 +415,7 @@ pub fn is_gone(outcome: &Outcome) -> bool {
             | Outcome::Extracted(Err(extract::Failure::Gone(_)))
             | Outcome::Packed(Err(extract::Failure::Gone(_)))
             | Outcome::Installed(Err(tools::Failure::Gone(_)))
+            | Outcome::SetUp(Err(minecraft::Failure::Gone(_)))
+            | Outcome::ModAdded(Err(minecraft::Failure::Gone(_)))
     )
 }
