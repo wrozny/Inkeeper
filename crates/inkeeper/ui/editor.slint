@@ -12,6 +12,8 @@ component SaveBar inherits Rectangle {
     property <bool> asks-password: root.problem == SaveProblem.password-needed || root.problem == SaveProblem.password-wrong;
     property <string> text: root.problem == SaveProblem.changed
             ? @tr("Not saved: the file on the server was changed or deleted after you opened it.")
+        : root.problem == SaveProblem.denied && !State.system-files
+            ? @tr("Not saved: your user may not write to this file. Settings > Danger zone allows saving as administrator.")
         : root.problem == SaveProblem.denied ? @tr("Not saved: your user may not write to this file.")
         : root.problem == SaveProblem.password-needed ? @tr("Not saved yet: the server asks for the password of your user.")
         : root.problem == SaveProblem.password-wrong ? @tr("Not saved: wrong password.")
@@ -79,7 +81,7 @@ component SaveBar inherits Rectangle {
                     danger: true;
                     clicked => { root.save(true, false, ""); }
                 }
-                if root.problem == SaveProblem.denied: TextButton {
+                if root.problem == SaveProblem.denied && State.system-files: TextButton {
                     label: @tr("Save as administrator");
                     main: true;
                     clicked => { root.save(false, true, ""); }

@@ -1,7 +1,7 @@
 //! Installs the programs that packing and unpacking on a server need, with the package manager that
 //! is there.
 
-use crate::{command, connection::Connection};
+use crate::{admin, connection::Connection};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -17,21 +17,9 @@ pub enum Failure {
     Gone(String),
 }
 
-/// The first line of the input is the password for `sudo`, or empty.
-const ASK: &str = r#"
-export LC_ALL=C
-install=$1 tool=$2 with=$3
-IFS= read -r password
-if [ "$(id -u)" = 0 ]; then sh -c "$install" sh "$tool" < /dev/null
-elif ! command -v sudo >/dev/null; then echo "sudo: not found" >&2; exit 1
-elif [ "$with" = password ]; then printf '%s\n' "$password" | sudo -k -S -p '' sh -c "$install" sh "$tool"
-else sudo -n sh -c "$install" sh "$tool" < /dev/null; fi
-"#;
-
 /// Names of packages differ, so each is tried until one brings a program that does it.
 const INSTALL: &str = r#"
-exec < /dev/null
-export LC_ALL=C DEBIAN_FRONTEND=noninteractive PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+export DEBIAN_FRONTEND=noninteractive
 has() { command -v "$1" >/dev/null 2>&1; }
 manager=
 for one in apt-get dnf yum apk pacman zypper; do
@@ -91,16 +79,14 @@ pub async fn install(
     tool: &str,
     password: Option<&str>,
 ) -> Result<(), Failure> {
-    let with = if password.is_some() { "password" } else { "" };
-    let mut input = password
-        .unwrap_or_default()
-        .replace(['\n', '\r'], "")
-        .into_bytes();
-    input.push(b'\n');
-    let line = command::script(ASK, &[INSTALL.as_bytes(), tool.as_bytes(), with.as_bytes()]);
-    let output = command::run(connection, &line, Some(&input), command::LIMIT)
-        .await
-        .map_err(|error| Failure::Gone(error.to_string()))?;
+    let output = admin::run(connection, INSTALL, &[tool], password).await;
+    let output = output.map_err(|failure| match failure {
+        admin::Failure::PasswordNeeded => Failure::PasswordNeeded,
+        admin::Failure::PasswordWrong => Failure::PasswordWrong,
+        admin::Failure::NoAdmin => Failure::NoAdmin,
+        admin::Failure::Other(reason) => Failure::Other(reason),
+        admin::Failure::Gone(reason) => Failure::Gone(reason),
+    })?;
     let said = String::from_utf8_lossy(&output.errors);
     let has = |part: &str| said.to_lowercase().contains(part);
     match output.status {
@@ -108,18 +94,6 @@ pub async fn install(
         Some(90) => Err(Failure::NotAvailable),
         Some(91) if has("unable to locate") || has("no match") || has("not found") => {
             Err(Failure::NotAvailable)
-        }
-        Some(91) => Err(Failure::Other(said.trim().to_owned())),
-        _ if password.is_none() && has("password is required") => Err(Failure::PasswordNeeded),
-        _ if has("incorrect password") || has("no password was provided") => {
-            Err(Failure::PasswordWrong)
-        }
-        _ if has("not found")
-            || has("may not run sudo")
-            || has("not in the sudoers")
-            || has("not allowed") =>
-        {
-            Err(Failure::NoAdmin)
         }
         _ => Err(Failure::Other(said.trim().to_owned())),
     }

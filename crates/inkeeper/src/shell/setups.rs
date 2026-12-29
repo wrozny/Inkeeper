@@ -1,6 +1,9 @@
 //! Services on the server, and the key for CurseForge.
 
-use super::Shell;
+use super::{
+    Shell,
+    machine::{Reached, Task},
+};
 use crate::{
     ModRow, OptionsState, ProjectRow, SetupDraft, SetupOptions, SetupRow, SetupState, ToastKind,
     VersionRow, WebProblem, work::Job,
@@ -13,6 +16,7 @@ use inkeeper_core::{
         options::{self, Options},
         update,
         versions::{self, Kind, Version},
+        website::{self, Sites},
     },
     upload::Taken,
     web,
@@ -52,10 +56,18 @@ struct Newer {
 
 #[derive(Default)]
 pub struct Setups {
-    host: Host,
+    pub(super) host: Host,
+    pub(super) sites: Sites,
     looking: bool,
+    /// Something has changed since that look began, so its answer is not worth anything.
+    outdated: bool,
     /// The folders of those that are being started, stopped or deleted.
-    switching: HashSet<String>,
+    pub(super) switching: HashSet<String>,
+    /// What waits for the password of the server, or is being done.
+    pub(super) task: Option<Task>,
+    pub(super) busy: bool,
+    /// By folder.
+    pub(super) reached: HashMap<String, Reached>,
     /// By folder.
     newer: HashMap<String, Newer>,
     /// Those of the setup that is on the screen, and what the user looks for among them.
@@ -77,7 +89,7 @@ fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
-fn reason(failure: minecraft::Failure) -> String {
+pub(super) fn reason(failure: minecraft::Failure) -> String {
     match failure {
         minecraft::Failure::Other(reason) | minecraft::Failure::Gone(reason) => reason,
         failure => format!("{failure:?}"),
@@ -107,6 +119,12 @@ fn takes_mods(kind: Kind) -> bool {
 }
 
 impl Shell {
+    /// After a change. What a look that began before it finds must not bring back the old state.
+    pub(super) fn look_again_at_setups(&mut self) {
+        self.setups.outdated = self.setups.looking;
+        self.look_at_setups();
+    }
+
     pub fn look_at_setups(&mut self) {
         let Some(connection) = self.connection.clone().filter(|_| !self.setups.looking) else {
             return;
@@ -114,9 +132,15 @@ impl Shell {
         self.setups.looking = true;
         self.show_setups();
         self.link.ask(
-            async move { minecraft::look(&connection).await },
-            |shell, host| {
+            async move {
+                let host = minecraft::look(&connection).await;
+                (host, website::look(&connection).await)
+            },
+            |shell, (host, sites)| {
                 shell.setups.looking = false;
+                if std::mem::take(&mut shell.setups.outdated) {
+                    return shell.look_at_setups();
+                }
                 let problem = match host {
                     Ok(host) => {
                         shell.setups.host = host;
@@ -125,7 +149,12 @@ impl Shell {
                     Err(failure) => reason(failure),
                 };
                 shell.state(|state| state.set_setups_problem(problem.into()));
+                // One that cannot look for sites still shows the others.
+                if let Ok(sites) = sites {
+                    shell.setups.sites = sites;
+                }
                 shell.look_for_newer();
+                shell.check_reach();
                 shell.show_setups();
             },
         );
@@ -178,10 +207,11 @@ impl Shell {
             ..Default::default()
         };
         self.state(|state| state.set_setups_problem("".into()));
+        self.forget_task();
         self.show_setups();
     }
 
-    fn show_setups(&self) {
+    pub(super) fn show_setups(&self) {
         let setups = &self.setups;
         let address = self.servers.get(self.current).map(|server| &server.host);
         let row = |one: &Minecraft| {
@@ -194,7 +224,7 @@ impl Shell {
                 parts.insert(0, about.pack.clone());
             }
             let host = address.map_or("", |host| host.as_str());
-            SetupRow {
+            let mut row = SetupRow {
                 folder: (&one.folder).into(),
                 name: (&about.name).into(),
                 detail: parts.join(" · ").into(),
@@ -220,9 +250,15 @@ impl Shell {
                 },
                 takes_mods: takes_mods(about.kind),
                 has_versions: update::has_versions(about),
-            }
+                ..Default::default()
+            };
+            self.add_machine(&mut row);
+            row
         };
-        let rows: Vec<_> = setups.host.servers.iter().map(row).collect();
+        let mut rows: Vec<_> = setups.host.servers.iter().map(row).collect();
+        let host = address.map_or("", |host| host.as_str());
+        let sites = setups.sites.sites.iter();
+        rows.extend(sites.map(|site| self.site_row(site, host)));
         let choices = self.memory_choices();
         let choices = choices.iter().map(|size| format!("{size} GB").into());
         let choices: Vec<SharedString> = choices.collect();
@@ -286,7 +322,9 @@ impl Shell {
     }
 
     pub fn switch_setup(&mut self, folder: &str, on: bool) {
-        if self.setup(folder).is_some() && !self.setups.switching.contains(folder) {
+        if self.site(folder).is_some() {
+            self.switch_site(folder, on);
+        } else if self.setup(folder).is_some() && !self.setups.switching.contains(folder) {
             let steps = if on { &[true][..] } else { &[false] };
             self.switch_steps(folder.to_owned(), steps);
         }
@@ -317,7 +355,7 @@ impl Shell {
             if let Err(failure) = result {
                 shell.toasts.show(ToastKind::SwitchFailed, reason(failure));
             }
-            shell.look_at_setups();
+            shell.look_again_at_setups();
             shell.show_setups();
         });
     }
@@ -334,38 +372,6 @@ impl Shell {
             });
             self.show_setups();
         }
-    }
-
-    /// Deletes it with everything in it, after the user has confirmed that.
-    pub fn delete_setup(&mut self, folder: &str) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        if self.work.updates(folder) || !self.setups.switching.insert(folder.to_owned()) {
-            return;
-        }
-        // It works in the folder that is about to go.
-        self.close_console(folder);
-        self.show_setups();
-        let folder = folder.to_owned();
-        let delete = async move {
-            let result = minecraft::delete(&connection, &folder).await;
-            (folder, result)
-        };
-        self.link.ask(delete, |shell, (folder, result)| {
-            shell.setups.switching.remove(&folder);
-            match result {
-                Ok(()) => {
-                    let servers = &mut shell.setups.host.servers;
-                    servers.retain(|one| one.folder != folder);
-                    shell.text_is_gone(folder.as_bytes());
-                }
-                Err(failure) => shell.toasts.show(ToastKind::SwitchFailed, reason(failure)),
-            }
-            shell.refresh_files();
-            shell.look_at_setups();
-            shell.show_setups();
-        });
     }
 
     // Its options

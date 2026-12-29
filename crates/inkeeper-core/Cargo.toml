@@ -19,7 +19,9 @@ russh-sftp = { version = "4", features = ["raw-string"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Asks which versions there are. Uses the same `ring` as the SSH library.
-ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+# Only to choose `ring`: by itself `ureq` would bring a second library for the same.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # Encrypts secrets for the user of this computer.
 [target.'cfg(windows)'.dependencies]

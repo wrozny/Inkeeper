@@ -1,13 +1,14 @@
 //! What an agent can do.
 
-use crate::servers::{self, Link, Links};
+use crate::servers::{self, Link, Links, Need, Reach};
 use inkeeper_core::{
     command,
     edit::{self, Format, NotOpened, NotSaved, Rights},
     files::{Entry, Problem, join, split},
+    grants::Granted,
     remove::{self, remove},
     servers::Access,
-    transfer::{self, Progress, download},
+    transfer::{self, Links as Follow, Progress, download},
     upload::{self, upload},
 };
 use serde_json::{Value, json};
@@ -53,11 +54,12 @@ impl Arguments<'_> {
 }
 
 /// Every tool with the permission it needs. The only list of them, so none can be without one.
-fn access(tool: &str) -> Option<Access> {
+fn need(tool: &str) -> Option<Need> {
     Some(match tool {
-        "list_servers" => Access::None,
-        "list_files" | "read_file" | "download" => Access::Read,
-        "write_file" | "edit_file" | "upload" | "delete" | "run_command" => Access::Full,
+        "list_servers" => Need::Nothing,
+        "list_files" | "read_file" | "download" => Need::Read,
+        "write_file" | "edit_file" | "upload" | "delete" => Need::Write,
+        "run_command" => Need::Everything,
         _ => return None,
     })
 }
@@ -68,11 +70,11 @@ pub fn definitions() -> Value {
     let yes = |about: &str| json!({ "type": "boolean", "description": about });
     let tool = |name: &str, about: &str, mut properties: Value, needed: &[&str]| {
         let mut required = needed.to_vec();
-        if access(name) != Some(Access::None) {
+        if need(name) != Some(Need::Nothing) {
             properties["server"] = text("Name from list_servers");
             required.insert(0, "server");
         }
-        let reads = access(name) < Some(Access::Full);
+        let reads = need(name) < Some(Need::Write);
         json!({
             "name": name,
             "description": about,
@@ -161,41 +163,39 @@ impl Tools {
         arguments: &Value,
         worked_on: impl Fn(u32),
     ) -> Option<Answer> {
-        let access = access(name)?;
-        Some(
-            self.work(name, access, Arguments(arguments), worked_on)
-                .await,
-        )
+        let need = need(name)?;
+        Some(self.work(name, need, Arguments(arguments), worked_on).await)
     }
 
     async fn work(
         &self,
         name: &str,
-        access: Access,
+        need: Need,
         arguments: Arguments<'_>,
         worked_on: impl Fn(u32),
     ) -> Answer {
         if name == "list_servers" {
             return list_servers();
         }
-        let server = servers::find(arguments.text("server")?, access)?;
+        let server = servers::find(arguments.text("server")?, need)?;
         worked_on(server.id);
         let work = async {
             let link = self.links.get(&server).await?;
+            let reach = Reach::find(&server, &link).await?;
             match name {
-                "list_files" => list_files(&link, &arguments).await,
-                "read_file" => read_file(&link, &arguments).await,
-                "edit_file" => edit_file(&link, &arguments).await,
-                "write_file" => write_file(&link, &arguments).await,
-                "delete" => delete(&link, &arguments).await,
+                "list_files" => list_files(&link, &reach, &arguments).await,
+                "read_file" => read_file(&link, &reach, &arguments).await,
+                "edit_file" => edit_file(&link, &reach, &arguments).await,
+                "write_file" => write_file(&link, &reach, &arguments).await,
+                "delete" => delete(&link, &reach, &arguments).await,
                 "run_command" => run_command(&link, &arguments).await,
-                "download" => fetch(&link, &arguments).await,
-                _ => send(&link, &arguments).await,
+                "download" => fetch(&link, &reach, &arguments).await,
+                _ => send(&link, &reach, &arguments).await,
             }
         };
         tokio::select! {
             answer = work => answer,
-            why = servers::taken_away(server.id, access) => Err(why),
+            why = servers::taken_away(&server, need) => Err(why),
         }
     }
 
@@ -210,8 +210,9 @@ fn list_servers() -> Answer {
         .iter()
         .map(|server| {
             let may = match server.agents {
-                Access::Full => "you may do everything",
-                _ => "you may only read",
+                Access::Full => "you may do everything".into(),
+                Access::Folders => format!("you may: {}. No commands", servers::folders(server)),
+                _ => "you may only read".into(),
             };
             let port = match server.port {
                 22 => String::new(),
@@ -258,8 +259,9 @@ fn problem(path: &[u8], problem: &Problem) -> String {
     }
 }
 
-async fn list_files(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn list_files(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.0["path"].as_str().unwrap_or("~"));
+    let path = reach.check(link, path, Granted::may_read).await?;
     let mut entries = link
         .files
         .list(&path)
@@ -299,8 +301,9 @@ async fn open(link: &Link, path: &[u8]) -> Result<edit::Text, String> {
         })
 }
 
-async fn read_file(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn read_file(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.text("path")?);
+    let path = reach.check(link, path, Granted::may_read).await?;
     let first = arguments.number("first_line", 1)?.max(1) as usize;
     let count = arguments.number("lines", 1000)?.max(1) as usize;
     let text = open(link, &path).await?.text;
@@ -353,8 +356,9 @@ fn not_saved(path: &[u8], why: NotSaved) -> String {
     }
 }
 
-async fn edit_file(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn edit_file(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.text("path")?);
+    let path = reach.check(link, path, Granted::may_write).await?;
     // The text comes with plain line ends, whatever the file has.
     let plain = |name| arguments.text(name).map(|text| text.replace("\r\n", "\n"));
     let (old, new) = (plain("old")?, plain("new")?);
@@ -386,8 +390,9 @@ async fn edit_file(link: &Link, arguments: &Arguments<'_>) -> Answer {
     Ok(format!("Replaced {count} in {}", readable(&path)))
 }
 
-async fn write_file(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn write_file(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.text("path")?);
+    let path = reach.check(link, path, Granted::may_write).await?;
     let text = arguments.text("text")?;
     let mut format = Format::default();
     match entry(link, &path).await {
@@ -433,8 +438,9 @@ async fn entry(link: &Link, path: &[u8]) -> Result<Entry, String> {
     found.ok_or_else(|| problem(path, &Problem::Missing))
 }
 
-async fn delete(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn delete(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.text("path")?);
+    let path = reach.check_itself(link, path, Granted::may_delete).await?;
     let about = entry(link, &path).await?;
     match remove(&link.files, &path, &about, &Progress::default()).await {
         Ok(()) => Ok(format!("Deleted {}", readable(&path))),
@@ -517,11 +523,18 @@ fn here(path: &str) -> Result<PathBuf, String> {
     }
 }
 
-async fn fetch(link: &Link, arguments: &Arguments<'_>) -> Answer {
+async fn fetch(link: &Link, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let path = place(link, arguments.text("path")?);
+    let path = reach.check(link, path, Granted::may_read_all).await?;
     let to = here(arguments.text("to")?)?;
     let about = entry(link, &path).await?;
-    let copied = download(&link.files, &path, &about, &to, &Progress::default()).await;
+    let follow = if reach.is_whole() {
+        Follow::Files
+    } else {
+        Follow::None
+    };
+    let progress = Progress::default();
+    let copied = download(&link.files, &path, &about, &to, follow, &progress).await;
     let copied = copied.map_err(|why| match why {
         transfer::Failure::Server(why) => problem(&path, &why),
         transfer::Failure::NoContent => format!("{} has no content", readable(&path)),
@@ -531,9 +544,10 @@ async fn fetch(link: &Link, arguments: &Arguments<'_>) -> Answer {
     Ok(done(copied.path.display().to_string(), copied.skipped))
 }
 
-async fn send(link: &Arc<Link>, arguments: &Arguments<'_>) -> Answer {
+async fn send(link: &Arc<Link>, reach: &Reach, arguments: &Arguments<'_>) -> Answer {
     let from = here(arguments.text("from")?)?;
     let folder = place(link, arguments.text("folder")?);
+    let folder = reach.check(link, folder, Granted::may_add_to).await?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let number = now.unwrap_or_default().as_nanos() as u64;
     let progress = Progress::default();
@@ -571,9 +585,7 @@ impl Drop for Unfinished {
 
 fn done(path: String, skipped: usize) -> String {
     if skipped > 0 {
-        format!(
-            "Copied to {path}. Left out {skipped}: without permission, special files or links to folders."
-        )
+        format!("Copied to {path}. Left out {skipped}: without permission, special files or links.")
     } else {
         format!("Copied to {path}")
     }

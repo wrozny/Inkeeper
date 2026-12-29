@@ -1,9 +1,11 @@
 //! What the window shows, and what happens when the user does something. Lives on the UI thread.
 
+mod access;
 mod arrange;
 mod drops;
 mod editor;
 mod jobs;
+mod machine;
 mod setups;
 mod terminals;
 
@@ -25,7 +27,7 @@ use inkeeper_core::{
     extract::is_archive,
     files::{Files, Problem as FilesProblem},
     host_keys, key_files,
-    servers::{self, Access, Server, Servers},
+    servers::{self, Server, Servers},
     settings::{self, Settings},
 };
 use slint::{
@@ -185,6 +187,13 @@ impl Shell {
         self.settings_changed();
     }
 
+    pub fn choose_system_files(&mut self, shown: bool) {
+        self.settings.system_files = shown;
+        self.settings_changed();
+        self.tree.show_system(shown);
+        self.show_files();
+    }
+
     fn downloads_folder(&self) -> PathBuf {
         if self.settings.downloads.as_os_str().is_empty() {
             work::standard_folder()
@@ -264,6 +273,7 @@ impl Shell {
         self.state(|state| {
             state.set_language(language.map_or(-1, |place| place as i32));
             state.set_theme(theme.unwrap_or(0) as i32);
+            state.set_system_files(self.settings.system_files);
             state.set_asks_before_drop(!self.settings.drop_without_asking);
             state.set_downloads_folder(key_files::shown_path(&self.downloads_folder()).into());
         });
@@ -447,23 +457,6 @@ impl Shell {
 
     // Agents
 
-    pub fn choose_access(&mut self, id: u32, place: i32) {
-        let access = match place {
-            1 => Access::Read,
-            2 => Access::Full,
-            _ => Access::None,
-        };
-        let servers = &mut self.servers.servers;
-        let Some(at) = servers.iter().position(|server| server.id == id) else {
-            return;
-        };
-        servers[at].agents = access;
-        let row = row(&servers[at]);
-        // In place: a new list would take away the control whose menu is just being used.
-        self.state(|state| state.get_servers().set_row_data(at, row));
-        self.save_servers();
-    }
-
     pub fn look_for_agents(&self) {
         let agents: Vec<AgentInfo> = (agents::present().into_iter())
             .map(|agent| AgentInfo {
@@ -624,6 +617,7 @@ impl Shell {
                 self.files = Some(files);
                 if self.tree.is_empty() {
                     self.tree.start(home);
+                    self.tree.show_system(self.settings.system_files);
                 }
                 self.refresh_files();
             }
@@ -837,6 +831,7 @@ fn row(server: &Server) -> ServerRow {
         name: (&server.name).into(),
         address: format!("{}@{}{port}", server.user, server.host).into(),
         agents: server.agents as i32,
+        folders: access::rows(server),
     }
 }
 

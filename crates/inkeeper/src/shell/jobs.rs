@@ -33,6 +33,13 @@ impl Shell {
         ids.filter_map(|id| self.tree.file(id)).collect()
     }
 
+    /// Their whole paths, to be copied. As they are: whoever takes them knows how to quote them.
+    pub fn paths_of(&self, id: u32) -> String {
+        let files = self.target_files(id).into_iter();
+        let paths = files.map(|(path, _)| String::from_utf8_lossy(&path).into_owned());
+        paths.collect::<Vec<_>>().join("\n")
+    }
+
     pub fn download_files(&mut self, id: u32) {
         for (path, entry) in self.target_files(id) {
             if !entry.special {
@@ -357,7 +364,7 @@ impl Shell {
             self.uploaded_to(&folder);
         }
         if sets_up {
-            self.look_at_setups();
+            self.look_again_at_setups();
         }
         self.next_job();
     }

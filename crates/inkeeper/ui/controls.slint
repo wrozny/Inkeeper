@@ -131,6 +131,8 @@ export component TextButton inherits Pressable {
 // Something that is on or off.
 export component CheckBox inherits Pressable {
     in-out property <bool> checked;
+    // It only changes once what it stands for has changed.
+    in property <bool> follows;
     callback toggled(bool);
     height: Theme.control;
     horizontal-stretch: 0;
@@ -138,8 +140,12 @@ export component CheckBox inherits Pressable {
     accessible-checkable: true;
     accessible-checked: root.checked;
     clicked => {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        if root.follows {
+            root.toggled(!root.checked);
+        } else {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
     }
     HorizontalLayout {
         padding-left: 6px;
@@ -196,6 +202,27 @@ export component IconButton inherits Pressable {
                 }
             }
         }
+    }
+}
+
+// The way to the clipboard of the system. Takes no room, however long the text is.
+export component Clipboard inherits Rectangle {
+    x: 0px;
+    y: 0px;
+    width: 0px;
+    height: 0px;
+    visible: false;
+    public function put(text: string) {
+        input.text = text;
+        input.select-all();
+        input.copy();
+        input.text = "";
+    }
+    input := TextInput {
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        accessible-role: none;
     }
 }
 

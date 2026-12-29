@@ -18,7 +18,7 @@ use inkeeper_core::{
     setups::{minecraft, update},
     terminal::{self, Input, Size},
     tools,
-    transfer::{self, Progress, download},
+    transfer::{self, Links, Progress, download},
     upload,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -351,7 +351,7 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
                 if zip {
                     download_zip(connection, &files, &path, &entry, &to, progress).await
                 } else {
-                    download(&files, &path, &entry, &to, progress).await
+                    download(&files, &path, &entry, &to, Links::Files, progress).await
                 }
             }
             Err(problem) => Err(problem.into()),

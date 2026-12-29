@@ -627,8 +627,8 @@ msgstr "ostatnio na {}"
 msgid "What agents may do"
 msgstr "Co wolno agentom"
 
-msgid "Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well."
-msgstr "Odczyt obejmuje każdy plik, który może czytać Twój użytkownik, także z hasłami. Wszystko oznacza też zmienianie i usuwanie plików oraz uruchamianie poleceń."
+msgid "Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well. It is safest to choose folders."
+msgstr "Odczyt obejmuje każdy plik, który może czytać Twój użytkownik, także z hasłami. Wszystko oznacza też zmienianie i usuwanie plików oraz uruchamianie poleceń. Najbezpieczniej jest wybrać foldery."
 
 msgid "Agents on {}"
 msgstr "Agenci na {}"
@@ -1002,12 +1002,6 @@ msgstr "Serwis nie działa, więc nic nie zostało wysłane."
 msgid "Nothing is set up here yet"
 msgstr "Nic tu jeszcze nie ma"
 
-msgid "Add a service, such as a Minecraft server, and Inkeeper sets it up for you."
-msgstr "Dodaj serwis, na przykład serwer Minecraft, a Inkeeper go przygotuje."
-
-msgid "If nobody can join, open the port of the game (usually 25565) in the firewall of the server. On Oracle Cloud also in the security list of its network."
-msgstr "Jeśli nikt nie może dołączyć, otwórz port gry (zwykle 25565) w zaporze serwera. W Oracle Cloud także na liście zabezpieczeń (security list) sieci."
-
 msgid "Add service…"
 msgstr "Dodaj serwis…"
 
@@ -1211,3 +1205,231 @@ msgstr "Paczka serwerowa od autorów, z Forge i wszystkimi modami. Gracze potrze
 
 msgid "What a mod needs comes with it. Another version of the same mod is taken out."
 msgstr "Razem z modem instaluje się to, czego potrzebuje. Inna wersja tego samego moda zostanie wyjęta."
+
+msgid "Copy path"
+msgstr "Kopiuj ścieżkę"
+
+msgid "Copy paths"
+msgstr "Kopiuj ścieżki"
+
+msgid "Show system files and allow changing them"
+msgstr "Pokazuj pliki systemowe i pozwól je zmieniać"
+
+msgid "The whole server appears below your home folder. When your user may not write to a file, the editor offers to save it as administrator (sudo) and asks each time. A mistake in a system file can lock you out of the server."
+msgstr "Pod katalogiem domowym pojawia się cały serwer. Gdy Twój użytkownik nie może zapisać pliku, edytor proponuje zapis jako administrator (sudo) i pyta za każdym razem. Błąd w pliku systemowym może odciąć Cię od serwera."
+
+msgid "Not saved: your user may not write to this file. Settings > Danger zone allows saving as administrator."
+msgstr "Nie zapisano: Twój użytkownik nie może zmieniać tego pliku. Ustawienia > Niebezpieczne pozwalają zapisywać jako administrator."
+
+msgid "Chosen folders"
+msgstr "Wybrane foldery"
+
+msgid "Change settings files"
+msgstr "Zmiana plików konfiguracji"
+
+msgid "Change everything in it"
+msgstr "Zmiana wszystkiego w środku"
+
+msgid "Access for agents"
+msgstr "Dostęp dla agentów"
+
+msgid "Access for agents…"
+msgstr "Dostęp dla agentów…"
+
+msgid "Give access"
+msgstr "Daj dostęp"
+
+msgid "Take access away"
+msgstr "Odbierz dostęp"
+
+msgid "Agents in {}"
+msgstr "Agenci w {}"
+
+msgid "They see every file in this folder, also passwords in them."
+msgstr "Widzą każdy plik w tym folderze, także hasła w plikach."
+
+msgid "They see every file in this folder and change text files with settings, such as .properties, .yml, .json or .toml. No programs, scripts or mods, and they delete nothing."
+msgstr "Widzą każdy plik w tym folderze i zmieniają tekstowe pliki konfiguracji, takie jak .properties, .yml, .json czy .toml. Bez programów, skryptów i modów. Niczego nie usuwają."
+
+msgid "They also write, upload and delete everything in this folder. What they put there can run with the rights of your user, for example when a service starts."
+msgstr "Mogą też zapisywać, wysyłać i usuwać wszystko w tym folderze. To, co tam umieszczą, może zadziałać z prawami Twojego użytkownika, na przykład przy starcie serwisu."
+
+msgid "Right now agents may read the whole server. Once you save, they only get to the folders you have chosen."
+msgstr "Teraz agenci mogą czytać cały serwer. Po zapisaniu dostaną się tylko do wybranych folderów."
+
+msgid "Right now agents may do everything on this server. Once you save, they only get to the folders you have chosen."
+msgstr "Teraz agenci mogą na tym serwerze wszystko. Po zapisaniu dostaną się tylko do wybranych folderów."
+
+msgid "They get to nothing else on this server and run no commands. All folders are listed in Settings > Agents."
+msgstr "Nie dostaną się do niczego innego na tym serwerze i nie uruchomią poleceń. Wszystkie foldery są w Ustawienia > Agenci."
+
+msgid "No folder yet, so agents get to nothing. Right-click a folder in the files and choose Access for agents, or use the options of a service."
+msgstr "Nie ma jeszcze żadnego folderu, więc agenci nie mają dostępu do niczego. Kliknij folder w plikach prawym przyciskiem i wybierz Dostęp dla agentów albo użyj opcji serwisu."
+
+msgid "More folders: right-click one in the files, or use the options of a service."
+msgstr "Więcej folderów: kliknij folder w plikach prawym przyciskiem albo użyj opcji serwisu."
+
+msgid "Add a service, such as a Minecraft server or a website, and Inkeeper sets it up for you."
+msgstr "Dodaj serwis, na przykład serwer Minecraft albo stronę internetową, a Inkeeper go przygotuje."
+
+msgid "{} · starts with the machine"
+msgstr "{} · startuje z maszyną"
+
+msgid "Files from {}"
+msgstr "Pliki z {}"
+
+msgid "Application on port {}"
+msgstr "Aplikacja na porcie {}"
+
+msgid "Application on port {}, where nothing answers yet"
+msgstr "Aplikacja na porcie {}, na którym nic jeszcze nie odpowiada"
+
+msgid "Address of the website"
+msgstr "Adres strony"
+
+msgid "reachable"
+msgstr "dostępny"
+
+msgid "not reachable from outside"
+msgstr "niedostępny z zewnątrz"
+
+msgid "domain leads elsewhere"
+msgstr "domena prowadzi gdzie indziej"
+
+msgid "Fix…"
+msgstr "Napraw…"
+
+msgid "The website is taken offline. Its files stay on the server unless you delete them as well."
+msgstr "Strona zniknie z internetu. Jej pliki zostaną na serwerze, chyba że usuniesz je razem z nią."
+
+msgid "Also delete its files"
+msgstr "Usuń też jej pliki"
+
+msgid "Reachability"
+msgstr "Dostępność"
+
+msgid "Start and port"
+msgstr "Start i port"
+
+msgid "Website"
+msgstr "Strona internetowa"
+
+msgid "Your files or an application, with a domain and a certificate if you like."
+msgstr "Twoje pliki albo aplikacja, jeśli chcesz, to z domeną i certyfikatem."
+
+msgid "New website"
+msgstr "Nowa strona internetowa"
+
+msgid "Your user is not allowed to use sudo on this server, so nothing was changed."
+msgstr "Twój użytkownik nie może używać sudo na tym serwerze, więc nic się nie zmieniło."
+
+msgid "The port is open until the server restarts. Inkeeper found no place where its firewall keeps the rules."
+msgstr "Port jest otwarty do restartu serwera. Inkeeper nie znalazł miejsca, w którym zapora trzyma reguły."
+
+msgid "The firewall on the server does not block anything, so nothing was changed. Something in front of it does."
+msgstr "Zapora na serwerze niczego nie blokuje, więc nic się nie zmieniło. Blokuje coś, co stoi przed serwerem."
+
+msgid "Another program, such as nginx or Apache, already serves websites on this server. Nothing was installed."
+msgstr "Na tym serwerze strony podaje już inny program, na przykład nginx albo Apache. Nic nie zostało zainstalowane."
+
+msgid "Another website has this address already. Without a domain there can be only one."
+msgstr "Inna strona ma już ten adres. Bez domeny może być tylko jedna."
+
+msgid "This computer cannot reach GitHub, where Caddy comes from."
+msgstr "Ten komputer nie może połączyć się z GitHubem, z którego pochodzi Caddy."
+
+msgid "There is no Caddy for the processor of this server."
+msgstr "Nie ma Caddy dla procesora tego serwera."
+
+msgid "That did not work. {}"
+msgstr "Nie udało się. {}"
+
+msgid "Continue"
+msgstr "Dalej"
+
+msgid "Start together with the machine"
+msgstr "Uruchamiaj razem z maszyną"
+
+msgid "Inkeeper sets up a systemd service for it as administrator (sudo). It also saves the world before the machine goes down."
+msgstr "Inkeeper zakłada do tego usługę systemd jako administrator (sudo). Zapisuje ona też świat, zanim maszyna się wyłączy."
+
+msgid "This server has no systemd, so Inkeeper cannot do that here."
+msgstr "Ten serwer nie ma systemd, więc Inkeeper nie może tego tu ustawić."
+
+msgid "Reachable from outside"
+msgstr "Dostęp z zewnątrz"
+
+msgid "Start it, and Inkeeper checks whether others get through to it (port {})."
+msgstr "Uruchom go, a Inkeeper sprawdzi, czy inni mogą się połączyć (port {})."
+
+msgid "Others get through to it (port {})."
+msgstr "Inni mogą się połączyć (port {})."
+
+msgid "Nobody gets through to it: a firewall blocks port {}."
+msgstr "Nikt nie może się połączyć: zapora blokuje port {}."
+
+msgid "Checking port {}…"
+msgstr "Sprawdzam port {}…"
+
+msgid "The domain {} does not lead to this server yet. Add this record where you have bought it:"
+msgstr "Domena {} nie prowadzi jeszcze do tego serwera. Dodaj ten rekord tam, gdzie ją masz:"
+
+msgid "Record for the domain"
+msgstr "Rekord domeny"
+
+msgid "Inkeeper adds a rule to the firewall of the server that lets everybody in at port {}, as administrator (sudo). It stays after a restart and goes when you delete the service."
+msgstr "Inkeeper doda jako administrator (sudo) regułę zapory serwera, która wpuszcza wszystkich na port {}. Zostanie po restarcie i zniknie, gdy usuniesz serwis."
+
+msgid "Open port"
+msgstr "Otwórz port"
+
+msgid "Open port…"
+msgstr "Otwórz port…"
+
+msgid "Check again"
+msgstr "Sprawdź ponownie"
+
+msgid "Most hosters have a firewall of their own, which Inkeeper cannot change. On Oracle Cloud: Networking > Virtual cloud networks > your network > Security Lists > Add Ingress Rules, with source 0.0.0.0/0, protocol TCP and this destination port:"
+msgstr "Większość dostawców ma własną zaporę, której Inkeeper nie może zmienić. W Oracle Cloud: Networking > Virtual cloud networks > Twoja sieć > Security Lists > Add Ingress Rules, ze źródłem 0.0.0.0/0, protokołem TCP i tym portem docelowym:"
+
+msgid "If it stays blocked after that, your hoster has a firewall of its own. On Oracle Cloud: Networking > Virtual cloud networks > your network > Security Lists > Add Ingress Rules, with source 0.0.0.0/0, protocol TCP and this destination port:"
+msgstr "Jeśli potem nadal będzie zablokowany, Twój dostawca ma własną zaporę. W Oracle Cloud: Networking > Virtual cloud networks > Twoja sieć > Security Lists > Add Ingress Rules, ze źródłem 0.0.0.0/0, protokołem TCP i tym portem docelowym:"
+
+msgid "Port to open"
+msgstr "Port do otwarcia"
+
+msgid "What it shows"
+msgstr "Co pokazuje"
+
+msgid "Files in its folder"
+msgstr "Pliki z jej folderu"
+
+msgid "An application on this server"
+msgstr "Aplikację na tym serwerze"
+
+msgid "Its port"
+msgstr "Jej port"
+
+msgid "For example Node. You start the application yourself, and Caddy passes the visitors on to it."
+msgstr "Na przykład Node. Aplikację uruchamiasz samodzielnie, a Caddy przekazuje do niej odwiedzających."
+
+msgid "Put your HTML, CSS and pictures into the folder public. Every change is online at once."
+msgstr "Wrzuć HTML, CSS i obrazki do folderu public. Każda zmiana jest od razu widoczna."
+
+msgid "Domain (optional)"
+msgstr "Domena (opcjonalnie)"
+
+msgid "With a domain the site gets a certificate by itself. Without one it is found by the address of the server and is not encrypted."
+msgstr "Z domeną strona sama dostaje certyfikat. Bez niej działa pod adresem serwera i nie jest szyfrowana."
+
+msgid "Check the domain, such as example.com, and the port: a number other than 80 and 443."
+msgstr "Sprawdź domenę, na przykład example.com, i port: liczba inna niż 80 i 443."
+
+msgid "The first website on a server brings the program Caddy with it. Inkeeper sets it up as a service as administrator (sudo)."
+msgstr "Pierwsza strona na serwerze instaluje program Caddy. Inkeeper zakłada mu usługę jako administrator (sudo)."
+
+msgid "Add website"
+msgstr "Dodaj stronę"
+
+msgid "example.com"
+msgstr "example.com"

@@ -26,7 +26,12 @@ export struct ToastRow {
     updating: bool,
 }
 
-export struct ServerRow { id: int, name: string, address: string, agents: int }
+// What agents may do in a folder: 0 reads, 1 changes settings, 2 changes everything, -1 is nothing.
+export struct GrantRow { path: string, level: int }
+// For agents 0 is nothing, 1 the folders, 2 reading everything, 3 everything.
+export struct ServerRow { id: int, name: string, address: string, agents: int, folders: [GrantRow] }
+// The folder whose access is on the screen, and whether agents have it already.
+export struct GrantInfo { path: string, level: int, given: bool }
 // What the form edits. The id is 0 for a new server.
 export struct ServerDraft { id: int, name: string, host: string, port: string, user: string, key: string }
 // A file chosen in the file dialog of Windows. The count makes the same file count again.
@@ -87,6 +92,8 @@ export struct ArchiveInfo { name: string, busy: bool, problem: ArchiveProblem, d
 // A program the server lacks, and the file it is needed for, to pack or to unpack it.
 export struct InstallInfo { tool: string, name: string, packs: bool, sets-up: bool, asks-password: bool, wrong: bool }
 
+// Unknown as long as it is off.
+export enum Reach { unknown, checking, open, blocked }
 // A service on the server. The detail says what it is, the address where it can be
 // reached. The actions call it by its folder.
 export enum SetupState { off, starting, on, busy }
@@ -95,7 +102,21 @@ export struct SetupRow {
     folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
     has-versions: bool,
     pack: string, newer: string,
+    // Of a website: its domain, and the port of an application, or 0 for files. It answers when something
+    // listens there.
+    site: bool, domain: string, app-port: int, answers: bool,
+    // It starts together with the machine. Not every machine can do that.
+    can-boot: bool, boots: bool,
+    // What others need to get through to, and the address its domain lacks.
+    ports: string, reach: Reach, record: string,
 }
+// The folder is empty for a new one, the port only used for an application.
+export struct SiteDraft { folder: string, name: string, domain: string, is-app: bool, port: string }
+// How far work is that needs an administrator, and what came of it. The folder tells for which service.
+export enum AdminState {
+    idle, busy, password, wrong, denied, for-now, nothing-blocks, port-taken, same-address, offline, processor, failed,
+}
+export struct AdminInfo { folder: string, state: AdminState, detail: string }
 // What can be set for one. The memory is its place in `State.options-memory`, -1 when it is unknown.
 export struct SetupOptions {
     memory: int, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
@@ -172,6 +193,8 @@ export global State {
     in property <int> drop-target;
     in property <string> downloads-folder;
     in property <bool> asks-before-drop: true;
+    // The whole server is in the tree, and the editor may save as administrator.
+    in property <bool> system-files;
     // Rises whenever the row has to be brought into sight.
     in property <int> reveals;
     in property <int> reveal-row;
@@ -191,6 +214,9 @@ export global State {
     // Until the server has answered for the first time.
     in property <bool> setups-busy;
     in property <string> setups-problem;
+    in property <AdminInfo> admin;
+    // Rises whenever such work has succeeded.
+    in property <int> admin-done;
     in property <SetupOptions> options;
     in property <[string]> options-memory;
     in property <OptionsState> options-state;
@@ -226,6 +252,7 @@ export global State {
     // The same for clients with a file of settings in JSON.
     in property <string> agent-entry;
     in property <bool> agent-program-missing;
+    in property <GrantInfo> grant;
 
     in property <EditorInfo> editor;
     // The text as it is on the server.
@@ -296,6 +323,8 @@ export global Actions {
     // Shows what is in an archive.
     callback look-into(int);
     callback stop-looking();
+    // The whole paths, each on a line of its own.
+    callback paths-of(int) -> string;
     // The path without its last name.
     pure callback folder-of(string) -> string;
     pure callback is-folder-name(string) -> bool;
@@ -314,6 +343,7 @@ export global Actions {
     // What to do, and never to ask again.
     callback answer-drop(DropAnswer, bool);
     callback choose-asking(bool);
+    callback choose-system-files(bool);
     // Stops the job that runs; the next one starts.
     callback cancel-work();
     callback pick-downloads();
@@ -324,8 +354,18 @@ export global Actions {
     // Shows what it says in a terminal, and sends it what is typed there. The text answers when it does
     // not run any more.
     callback open-console(string, string);
-    // Stops it and deletes it with everything in it.
-    callback delete-setup(string);
+    // Stops it and deletes it with everything in it. Of a website the files may stay.
+    callback delete-setup(string, bool);
+    pure callback place-of-setup(string, [SetupRow]) -> int;
+    // Whether it starts together with the machine.
+    callback set-boot(string, bool);
+    callback open-ports(string);
+    callback check-ports(string);
+    // False when the domain or the port is wrong.
+    callback put-site(SiteDraft) -> bool;
+    // The password of the server, if it has asked for one.
+    callback go-on-with-task(string);
+    callback forget-task();
     // Fills `State.options`.
     callback look-at-options(string);
     // The last one says whether it starts again at once.
@@ -355,8 +395,13 @@ export global Actions {
     callback forget-key();
 
     callback look-for-agents();
-    // The server, and 0 for nothing, 1 for reading, 2 for everything.
+    // The server, and the number of `ServerRow.agents`.
     callback choose-access(int, int);
+    // Both fill `State.grant`: for a file in the tree, and for the folder of a service.
+    callback look-at-grant(int);
+    callback look-at-setup-grant(string);
+    // The server, the folder and the level. With -1 agents do not get to it any more.
+    callback set-grant(int, string, int);
 
     callback edit-file(int);
     // The text, whether to save over changes of others, whether as administrator, and the password.

@@ -188,8 +188,8 @@ class Window:
                 return base64.b64decode(part["data"])
         return json.loads(result["content"][0]["text"])
 
-    def wait(self, probe, seconds=8):
-        """Returns the first truthy result of `probe`."""
+    def wait(self, probe, seconds=20):
+        """Returns the first truthy result of `probe`. The time is for a busy computer."""
         deadline = time.time() + seconds
         while True:
             try:
@@ -231,7 +231,9 @@ class Window:
 
     def click(self, label, role="Button", **how):
         """Clicks an element, with `button="Right"` for its menu."""
-        element = self.wait(lambda: self.all(label, role)[0])
+        # A click on one that is still switched off would be lost.
+        ready = lambda: [one for one in self.all(label, role) if role != "Button" or one.get("accessibleEnabled")][0]
+        element = self.wait(ready)
         self.tool("click_element", elementHandle=element["handle"], **how)
 
     def drag(self, label, onto):

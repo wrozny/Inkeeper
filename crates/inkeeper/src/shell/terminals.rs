@@ -12,15 +12,18 @@ use inkeeper_core::{
     setups::minecraft,
     terminal::{self, Size},
 };
-use slint::{ComponentHandle, Global, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Global, Model, ModelRc, Timer, VecModel};
 use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// About thirty in a second.
+const BETWEEN_PICTURES: Duration = Duration::from_millis(33);
 
 struct Terminal {
     id: i32,
@@ -45,6 +48,7 @@ pub struct Terminals {
     lines: Rc<VecModel<crate::TerminalLine>>,
     /// What the lines were made of, to change only those that differ.
     drawn: Vec<Vec<crate::TerminalRun>>,
+    drawn_at: Option<Instant>,
 }
 
 impl Default for Terminals {
@@ -61,6 +65,7 @@ impl Default for Terminals {
             paste: String::new(),
             lines: Rc::default(),
             drawn: Vec::new(),
+            drawn_at: None,
         }
     }
 }
@@ -153,8 +158,16 @@ impl Shell {
             if !waiting.swap(true, Ordering::AcqRel) {
                 let waiting = waiting.clone();
                 let _ = slint::invoke_from_event_loop(move || {
-                    waiting.store(false, Ordering::Release);
-                    with_shell(|shell| shell.terminal_changed(id));
+                    let draw = move || {
+                        waiting.store(false, Ordering::Release);
+                        with_shell(|shell| shell.terminal_changed(id));
+                    };
+                    let pause = with_shell(|shell| shell.pause_before_drawing());
+                    if pause.is_zero() {
+                        draw();
+                    } else {
+                        Timer::single_shot(pause, draw);
+                    }
                 });
             }
         };
@@ -253,7 +266,17 @@ impl Shell {
         self.show_terminals();
     }
 
+    /// A key is answered at once, but a program that writes without end is not drawn more often than
+    /// anybody can see.
+    fn pause_before_drawing(&self) -> Duration {
+        let last = self.terminals.drawn_at;
+        last.map_or(Duration::ZERO, |last| {
+            BETWEEN_PICTURES.saturating_sub(last.elapsed())
+        })
+    }
+
     fn terminal_changed(&mut self, id: i32) {
+        self.terminals.drawn_at = Some(Instant::now());
         if id == self.terminals.current {
             self.draw_terminal();
         }

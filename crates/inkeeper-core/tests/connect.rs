@@ -13,7 +13,7 @@ use inkeeper_core::{
     stream,
     terminal::{self, Input, Size},
     tools,
-    transfer::{Failure as Failed, Progress, download},
+    transfer::{Failure as Failed, Links, Progress, download},
     upload::{self, Taken, upload},
 };
 use std::{
@@ -193,7 +193,7 @@ async fn download_files(world: &World, connection: &Connection) {
             .unwrap();
         let path = files::join(b"/home/ubuntu", name.as_bytes());
         let progress = Progress::default();
-        let result = download(&files, &path, entry, &here, &progress).await;
+        let result = download(&files, &path, entry, &here, Links::Files, &progress).await;
         (
             result,
             progress.done.into_inner(),

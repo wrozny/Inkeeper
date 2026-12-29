@@ -469,6 +469,9 @@ echo "room $(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')"
 has curl || has wget || echo "lacks curl"
 has tar || echo "lacks tar"
 has python3 || echo "lacks python3"
+user=$(id -un)
+has systemctl && echo "can-boot"
+sed 's/^/opened /' "$HOME/.local/share/inkeeper/ports" 2>/dev/null
 for file in "$HOME"/minecraft/*/inkeeper.json; do
   [ -f "$file" ] || continue
   cd "${file%/*}" || continue
@@ -480,6 +483,7 @@ for file in "$HOME"/minecraft/*/inkeeper.json; do
   printf 'server %s\t%s\t' $state "$(pwd)"
   tr -d '\n\r' < inkeeper.json
   echo
+  systemctl is-enabled --quiet "$(unit_of "$(pwd)")" 2>/dev/null && echo "boots $(pwd)"
 done
 echo "that is all"
 "#;

@@ -6,7 +6,7 @@
 
 use super::{
     curseforge::{self, File},
-    script,
+    machine, script,
     versions::{self, Greg, Kind, Program, Remote},
 };
 use crate::{command, connection::Connection, extract, transfer::Progress, web};
@@ -159,11 +159,20 @@ pub struct Host {
     pub memory: u32,
     pub room: u32,
     pub lacks: Vec<String>,
+    /// Services can start together with the machine, because it has systemd.
+    pub can_boot: bool,
+    /// The folders of those that do.
+    pub boots: Vec<String>,
+    /// Ports that were opened from here.
+    pub opened: Vec<u16>,
     pub servers: Vec<Minecraft>,
 }
 
 pub async fn look(connection: &Connection) -> Result<Host, Failure> {
-    let line = command::script(&[script::RUNNING, script::LOOK].concat(), &[]);
+    let line = command::script(
+        &[script::RUNNING, machine::UNIT, script::LOOK].concat(),
+        &[],
+    );
     let output = command::run(connection, &line, None, command::LIMIT).await?;
     let text = String::from_utf8_lossy(&output.out);
     if !text.contains("that is all") {
@@ -183,6 +192,9 @@ fn read_host(text: &str) -> Host {
             "memory" => host.memory = rest.parse().unwrap_or(0),
             "room" => host.room = rest.parse().unwrap_or(0),
             "lacks" => host.lacks.push(rest.to_owned()),
+            "can-boot" => host.can_boot = true,
+            "boots" => host.boots.push(rest.to_owned()),
+            "opened" => host.opened.extend(rest.parse::<u16>().ok()),
             "server" => host.servers.extend(read_server(rest)),
             _ => {}
         }
@@ -207,14 +219,14 @@ fn read_server(line: &str) -> Option<Minecraft> {
 }
 
 /// The letters that are safe everywhere: in Java, in scripts and in the paths of mods.
-fn folder_name(name: &str) -> String {
+pub(super) fn safe_name(name: &str, otherwise: &str) -> String {
     let safe = |one: char| one.is_ascii_alphanumeric() || matches!(one, '.' | '_' | '-');
     let name: String = (name.chars())
         .map(|one| if safe(one) { one } else { '-' })
         .collect();
     match name.trim_matches(['-', '.']) {
         // The copies of others are in the last one.
-        "" | "backups" => "minecraft".into(),
+        "" | "backups" => otherwise.into(),
         name => name.into(),
     }
 }
@@ -551,7 +563,7 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         other: BTreeMap::new(),
     };
     site.describe(&about, order.memory, &starts).await?;
-    let name = folder_name(&order.name);
+    let name = safe_name(&order.name, "minecraft");
     let lines = site.run("finish", &[&name, &port.to_string()], &[]).await?;
     Ok(Minecraft {
         folder: said(&lines, "place ").ok_or_else(|| Failure::Other(String::new()))?,
@@ -865,9 +877,9 @@ mod tests {
 
     #[test]
     fn what_the_server_says() {
-        assert_eq!(folder_name("TerraFirmaGreg"), "TerraFirmaGreg");
-        assert_eq!(folder_name(" Mój serwer! "), "M-j-serwer");
-        assert_eq!(folder_name("../.."), "minecraft");
+        assert_eq!(safe_name("TerraFirmaGreg", "minecraft"), "TerraFirmaGreg");
+        assert_eq!(safe_name(" Mój serwer! ", "minecraft"), "M-j-serwer");
+        assert_eq!(safe_name("../..", "minecraft"), "minecraft");
         let host = read_host(
             "Welcome\nprocessor aarch64\nmemory 23988\nroom 9000\nlacks python3\n\
              server on\t/home/a/minecraft/x\t{\"setup\":\"minecraft\",\"name\":\"X\",\"kind\":\"forge\",\"game\":\"1.20.1\",\"new\":1}\n\

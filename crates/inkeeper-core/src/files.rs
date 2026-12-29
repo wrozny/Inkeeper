@@ -193,6 +193,23 @@ impl Files {
         Ok(real.map_or(path.to_vec(), |file| file.filename.into_bytes()))
     }
 
+    /// The same for a path that may be new: then its folder has to be there. A link that leads nowhere
+    /// is an error, because writing would make what it leads to.
+    pub async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, Problem> {
+        match self.sftp.lstat(path).await.map_err(Problem::from) {
+            Ok(_) => {
+                self.sftp.stat(path).await?;
+                self.real_path(path).await
+            }
+            Err(Problem::Missing) => {
+                let (folder, name) = split(path);
+                self.sftp.stat(folder).await?;
+                Ok(join(&self.real_path(folder).await?, name))
+            }
+            Err(problem) => Err(problem),
+        }
+    }
+
     /// Deletes a file or a link, but never what the link leads to.
     pub(crate) async fn remove(&self, path: &[u8]) -> Result<(), Problem> {
         self.sftp.remove(path).await?;

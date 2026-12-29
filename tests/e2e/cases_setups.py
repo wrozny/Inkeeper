@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import socket
 import tarfile
 import threading
 import time
@@ -11,7 +12,7 @@ import urllib.parse
 import zipfile
 
 from cases_window import PYTHON, SUDO_ANY, connected, enter, says, tool, with_files
-from harness import case
+from harness import case, free_port
 
 KEY = "$2a$10$good.key/of-the-test"
 # Plays the game and the installer of Forge.
@@ -174,7 +175,7 @@ def setups_minecraft(env):
     window.click("Minecraft")
     window.choose("What to set up", "Vanilla (without mods)")
     window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
-    window.click("Set up")
+    window.tool("click_element", elementHandle=window.all("Set up", "Button")[0]["handle"])
     assert window.all("New Minecraft server", "Groupbox") and not any("dl.test" in path for path, _ in web.asked), "it began without the terms"
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
     window.type("Name", "My world")
@@ -192,7 +193,7 @@ def setups_minecraft(env):
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
     window.type("Name", "My world")
     window.click("Set up")
-    window.wait(lambda: window.all("My world", "ListItem"), 30)
+    window.wait(lambda: window.all("My world", "ListItem"), 60)
     window.shows("Ready to start")
     place = folder(env, "My-world")
     assert (place / "server.jar").read_bytes() == b"the game itself"
@@ -218,7 +219,7 @@ def setups_console(env):
     offer_greg(web)
     new_server(window)
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     assert not window.all("Console"), "there is no console of a server that is off"
     state = lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"]
     window.click("Start")
@@ -267,13 +268,13 @@ def setups_options(env):
     offer_greg(web)
     new_server(window)
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     window.click("Add service…")
     window.click("Minecraft")
     window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
     window.type("Name", "Zoo")
     window.click("Set up")
-    window.wait(lambda: window.all("Zoo", "ListItem"), 30)
+    window.wait(lambda: window.all("Zoo", "ListItem"), 60)
     place, other = folder(env, "TerraFirmaGreg"), folder(env, "Zoo")
     assert other.exists()
     state = lambda: window.all("TerraFirmaGreg", "ListItem")[0]["accessibleDescription"]
@@ -342,7 +343,7 @@ def setups_versions(env):
     window.shows("Its makers call this version unfinished.")
     window.choose("Version", "0.12.0")
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     place = folder(env, "TerraFirmaGreg")
     mods = lambda: sorted(path.name for path in (place / "mods").iterdir())
     pack = lambda: json.loads((place / "inkeeper.json").read_text())["pack"]
@@ -428,9 +429,9 @@ def setups_curseforge(env):
     new_server(window, "Modpack from CurseForge")
     window.click("Big Pack", "ListItem")
     window.click("Set up")
-    window.wait(lambda: window.all("Big Pack", "ListItem"), 30)
+    window.wait(lambda: window.all("Big Pack", "ListItem"), 60)
     place = folder(env, "Big-Pack")
-    window.wait(lambda: (place / "mods" / "jei-1.20.1.jar").read_bytes() == b"jei", 30)
+    window.wait(lambda: (place / "mods" / "jei-1.20.1.jar").read_bytes() == b"jei", 60)
     assert (place / "config" / "a b.toml").read_text() == "setting"
     assert "@user_jvm_args.txt @libraries/47.4.13/unix_args.txt nogui" in (place / "start.sh").read_text()
     assert "\n-Xmx" not in (place / "user_jvm_args.txt").read_text()
@@ -483,7 +484,7 @@ def setups_curseforge(env):
     window.click("Update…")
     window.wait(lambda: window.value("Version", "Combobox") == "Big Pack 2.zip")
     window.click("Update")
-    window.wait(lambda: window.all("Not updated, all is as before"), 30)
+    window.wait(lambda: window.all("Not updated, all is as before"), 60)
     web.pages["edge.forgecdn.net/51/Big Pack 2.zip"] = there
     window.click("Try again")
     window.wait(lambda: window.all("Updated"), 60)
@@ -536,7 +537,7 @@ def setups_python(env):
     window.inside("Install Python on the server?").click("Install")
     window.type("Password on the server", "sesame")
     window.key(window.RETURN)
-    window.wait(lambda: (folder(env, "TerraFirmaGreg") / "start.sh").exists(), 30)
+    window.wait(lambda: (folder(env, "TerraFirmaGreg") / "start.sh").exists(), 60)
     window.shows("Ready to start")
 
 
@@ -556,7 +557,7 @@ def setups_terrafirmagreg(env):
     window.hides("Nothing is set up here yet")
     new_server(window)
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     place = folder(env, "TerraFirmaGreg")
     assert (place / "mods" / "gregtech.jar").read_text() == "gt"
     settings = (place / "server.properties").read_text()
@@ -572,7 +573,7 @@ def update_greg(env, forget_list):
                        "config__mine.toml": "1", "config__both.toml": "1", "config__pack.toml": "1", "config__gone.toml": "1"})
     new_server(window)
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     place = folder(env, "TerraFirmaGreg")
     for name in ("mine", "both"):
         (place / "config" / f"{name}.toml").write_text("changed")
@@ -656,7 +657,7 @@ def setups_update_cancelled(env):
     offer_greg(web)
     new_server(window)
     window.click("Set up")
-    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 30)
+    window.wait(lambda: window.all("TerraFirmaGreg", "ListItem"), 60)
     window.process.kill()
     place = folder(env, "TerraFirmaGreg")
     before = {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}
@@ -674,3 +675,235 @@ def setups_update_cancelled(env):
     window.click("Cancel")
     window.wait(lambda: [path.name for path in place.parent.iterdir()] == ["TerraFirmaGreg"], 20)
     assert before == {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}
+
+
+# Plays sudo with the password "sesame". The folder /etc of the scenario takes the place of the real one.
+SUDO_ETC = """if [ "$1" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
+IFS= read -r password
+if [ "$password" != sesame ]; then echo "sudo: 1 incorrect password attempt" >&2; exit 1; fi
+while [ "$1" != sh ]; do shift; done
+script=$(printf '%s' "$3" | sed 's#/etc/#@ROOT@/etc/#g')
+shift 3
+exec sh -c "$script" "$@"
+"""
+SYSTEMCTL = """cd "@ROOT@/units" || exit 1
+do=$1
+shift
+for unit; do :; done
+echo "$do $unit" >> log
+case $do in
+enable) touch "enabled-$unit" ;;
+disable) rm -f "enabled-$unit" "active-$unit" ;;
+start | restart) touch "active-$unit" ;;
+is-enabled) [ -f "enabled-$unit" ] ;;
+is-active) [ -f "active-$unit" ] ;;
+esac
+"""
+IPTABLES = """rules=@ROOT@/rules
+shift
+do=$1
+shift 2
+case $do in
+-S) cat "$rules" ;;
+-C) grep -Fxq -- "-A INPUT $*" "$rules" ;;
+-I) shift; { grep '^-P' "$rules"; echo "-A INPUT $*"; grep -v '^-P' "$rules"; } > "$rules.new"; mv "$rules.new" "$rules" ;;
+-D) grep -Fxq -- "-A INPUT $*" "$rules" || exit 1
+  grep -Fxv -- "-A INPUT $*" "$rules" > "$rules.new"; mv "$rules.new" "$rules" ;;
+esac
+"""
+RULES = """*nat
+:PREROUTING ACCEPT [0:0]
+COMMIT
+*filter
+:INPUT ACCEPT [0:0]
+-A INPUT -p tcp -m state --state NEW -m tcp --dport 22 -j ACCEPT
+-A INPUT -j REJECT --reject-with icmp-host-prohibited
+COMMIT
+"""
+
+
+def machine(env):
+    """What an administrator changes: units of systemd and the rules of a firewall that blocks."""
+    root = env.path / "server"
+    for folder in ("etc/systemd/system", "etc/iptables", "units"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    for name, script in (("sudo", SUDO_ETC), ("systemctl", SYSTEMCTL), ("iptables", IPTABLES), ("iptables-restore", "cat > /dev/null")):
+        tool(env, name, script.replace("@ROOT@", root.as_posix()))
+    (root / "rules").write_text("-P INPUT ACCEPT\n" + "".join(
+        line + "\n" for line in RULES.splitlines() if line.startswith("-A")), newline="\n")
+    (root / "etc/iptables/rules.v4").write_text(RULES, newline="\n")
+    return root
+
+
+@case
+def setups_machine(env):
+    """A server starts with the machine once that is switched on, and its port is opened in the
+    firewall, now and after a restart. Both ask for the password of the server. The window tells
+    whether others get through. Deleting the server takes both back."""
+    root = machine(env)
+    web, window = prepared(env, python=False)
+    new_server(window, "Vanilla (without mods)")
+    window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
+    window.type("Name", "Zoo")
+    window.click("Set up")
+    window.wait(lambda: window.all("Zoo", "ListItem"), 60)
+    # A port of its own, so that scenarios do not get in the way of each other.
+    port, place = free_port(), folder(env, "Zoo")
+    about = json.loads((place / "inkeeper.json").read_text())
+    (place / "inkeeper.json").write_text(json.dumps({**about, "port": port}))
+    window.click("Start")
+    window.shows("not reachable from outside", "Text")
+
+    window.click("Options")
+    window.click("Start and port", "Tab")
+    window.click("Start together with the machine", "Checkbox")
+    window.type("Password on the server", "wrong")
+    window.click("Continue")
+    window.shows("Wrong password.")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    checked = lambda: window.all("Start together with the machine", "Checkbox")[0].get("accessibleChecked")
+    window.wait(checked, 20)
+    unit, = (root / "etc/systemd/system").iterdir()
+    text = unit.read_text()
+    assert unit.name.startswith("inkeeper-") and unit.name.endswith("-Zoo.service"), unit
+    assert "ExecStart=/bin/sh ./start.sh" in text and "/minecraft/Zoo\n" in text, text
+    log = (root / "units/log").read_text()
+    assert f"enable {unit.name}" in log and f"start {unit.name}" in log, log
+
+    window.click("Open port…")
+    window.click("Cancel")
+    window.click("Open port…")
+    window.click("Open port")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    rule = f"-A INPUT -p tcp -m tcp --dport {port} -m comment --comment Inkeeper -j ACCEPT\n"
+    window.wait(lambda: rule in (root / "rules").read_text(), 20)
+    kept = (root / "etc/iptables/rules.v4")
+    window.wait(lambda: kept.read_text() == RULES.replace("-A INPUT", rule + "-A INPUT", 1), 20)
+    assert window.value("Port to open", "TextInput") == str(port)
+    window.wait(lambda: window.all("Open port…", "Button"), 20)
+    with socket.create_server(("127.0.0.1", port)):
+        window.click("Check again")
+        window.shows(f"Others get through to it (port {port}).")
+
+    window.click("Danger zone", "Tab")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.type("Password on the server", "sesame")
+    assert place.exists(), "it was deleted before the machine was cleaned up"
+    window.key(window.RETURN)
+    window.wait(lambda: not window.all("Zoo", "ListItem") and window.all("Add service…"), 60)
+    assert not place.exists() and not list((root / "etc/systemd/system").iterdir())
+    assert kept.read_text() == RULES and rule not in (root / "rules").read_text()
+
+
+CADDY = """case $1 in
+reload) if grep -q refuse.test "@SITES@"/*.caddy 2>/dev/null; then echo "no such thing" >&2; exit 1; fi ;;
+esac
+"""
+
+
+@case
+def setups_website(env):
+    """A website is made of files or passes visitors on to an application. The first one brings Caddy
+    and asks for the password, the others do not. A second one without a domain, a wrong domain and
+    what Caddy refuses are turned down. Deleting keeps the files unless they are to go as well."""
+    root = machine(env)
+    web = Web()
+    tool(env, "curl", CURL)
+    tool(env, "ss", f'echo State; [ -f "{root.as_posix()}/busy" ] && echo LISTEN; true')
+    (root / "busy").write_text("")
+    package = io.BytesIO()
+    with tarfile.open(fileobj=package, mode="w:gz") as archive:
+        script = ("#!/bin/sh\n" + CADDY.replace("@SITES@", (env.files / "websites/.caddy/sites").as_posix())).encode()
+        info = tarfile.TarInfo("caddy")
+        info.mode, info.size = 0o755, len(script)
+        archive.addfile(info, io.BytesIO(script))
+    package = package.getvalue()
+    web.pages["dl.test/caddy.tar.gz"] = package
+    web.pages["api.github.com/repos/caddyserver/caddy/releases/latest"] = {"assets": [
+        {"name": f"caddy_2.10.0_linux_{one}.tar.gz", "browser_download_url": "https://dl.test/caddy.tar.gz",
+         "digest": "sha256:" + hashlib.sha256(package).hexdigest()} for one in ("amd64", "arm64")]}
+    window, _, _ = with_files(env, INKEEPER_WEB=web.address)
+    sites = env.files / "websites"
+
+    def add(name, domain="", port=""):
+        window.click("Add service…")
+        window.click("Website")
+        window.type("Name", name)
+        if port:
+            window.choose("What it shows", "An application on this server")
+            window.type("Its port", port)
+        if domain:
+            window.type("Domain (optional)", domain)
+        window.click("Add website")
+
+    window.click("Services")
+    add("My <page>")
+    window.shows("Another program, such as nginx or Apache, already serves websites on this server. Nothing was installed.")
+    assert not sites.exists()
+    (root / "busy").unlink()
+    window.click("Add website")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    window.wait(lambda: window.all("My <page>", "ListItem"), 60)
+    place = sites / "My--page"
+    assert "<h1>My &lt;page></h1>" in (place / "public/index.html").read_text()
+    config = (sites / ".caddy/sites/My--page.caddy").read_text()
+    assert config.startswith(":80 {\n") and '/websites/My--page/public"' in config, config
+    unit, = (root / "etc/systemd/system").iterdir()
+    assert "CAP_NET_BIND_SERVICE" in unit.read_text()
+
+    add("Second")
+    window.shows("Another website has this address already. Without a domain there can be only one.")
+    window.type("Domain (optional)", "no domain")
+    window.click("Add website")
+    window.shows("Check the domain, such as example.com, and the port: a number other than 80 and 443.")
+    window.type("Domain (optional)", "refuse.test")
+    window.click("Add website")
+    window.shows("That did not work. no such thing")
+    assert sorted(one.name for one in sites.iterdir()) == [".caddy", "My--page"]
+    window.click("Back")
+    window.click("Back")
+    add("App", "app.test", "3000")
+    window.wait(lambda: window.all("App", "ListItem"), 20)
+    app = sites / ".caddy/sites/App.caddy"
+    assert app.read_text() == "app.test {\n\treverse_proxy localhost:3000\n}\n"
+
+    row = lambda: next(one for one in window.all("App", "ListItem"))
+    assert row()["accessibleDescription"] == "Running"
+    window.tool("click_element", elementHandle=next(
+        one for one in window.all("Stop", "Button") if one["accessibleDescription"] == "App")["handle"])
+    window.wait(lambda: row()["accessibleDescription"] == "Off", 20)
+    assert not app.exists()
+
+    def options(name):
+        window.tool("click_element", elementHandle=next(
+            one for one in window.all("Options", "Button") if one["accessibleDescription"] == name)["handle"])
+
+    # One that is off stays off while its domain changes.
+    options("App")
+    assert window.value("Its port", "TextInput") == "3000"
+    window.type("Domain (optional)", "https://Other.test/")
+    window.click("Save")
+    window.wait(lambda: json.loads((sites / "App/inkeeper.json").read_text())["domain"] == "other.test", 20)
+    assert not app.exists()
+
+    window.wait(lambda: window.all("Options", "Button"))
+    options("App")
+    window.click("Danger zone", "Tab")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.wait(lambda: not window.all("App", "ListItem") and window.all("My <page>", "ListItem"), 20)
+    assert (sites / "App").exists() and not (sites / "App/inkeeper.json").exists()
+
+    window.click("Options")
+    window.click("Danger zone", "Tab")
+    window.click("Also delete its files", "Checkbox")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    window.shows("Nothing is set up here yet")
+    assert not place.exists() and not unit.exists()

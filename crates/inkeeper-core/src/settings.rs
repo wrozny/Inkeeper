@@ -15,6 +15,8 @@ pub struct Settings {
     pub downloads: PathBuf,
     /// What is dragged is copied and moved at once, without a question.
     pub drop_without_asking: bool,
+    /// The whole server is shown below the home folder, and the editor may save as administrator.
+    pub system_files: bool,
     /// The width of the files and the height of the terminal in the window, 0 until they are changed.
     pub files_width: f32,
     pub terminal_height: f32,

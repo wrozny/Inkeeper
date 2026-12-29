@@ -21,7 +21,7 @@ const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Inkeeper gives you the servers of the user over SSH. Start with \
-`list_servers`: it tells which ones you may use and whether you may only read there or do everything. Only the user \
+`list_servers`: it tells which ones you may use and whether you may only read there, work in some folders or do everything. Only the user \
 can change that, in the settings of Inkeeper under Agents.
 
 - These are real servers, often in production. Look before you change something, and change no more than was asked for.

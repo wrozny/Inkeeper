@@ -31,7 +31,7 @@ pub struct Progress {
 #[derive(Debug)]
 pub struct Copied {
     pub path: PathBuf,
-    /// Files in a folder that could not be read, and links to other folders.
+    /// Files in a folder that could not be read, and links that were not followed.
     pub skipped: usize,
 }
 
@@ -68,12 +68,22 @@ impl Drop for Draft {
     }
 }
 
+/// Which links in a folder to copy. Those to other folders never are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Links {
+    /// As the files they lead to.
+    Files,
+    /// None, because they could lead out of the folder.
+    None,
+}
+
 /// Copies a file or a folder at `path` into the folder `to`. Needs a runtime with several threads.
 pub async fn download(
     files: &Files,
     path: &[u8],
     entry: &Entry,
     to: &Path,
+    links: Links,
     progress: &Progress,
 ) -> Result<Copied, Failure> {
     if entry.special {
@@ -85,7 +95,7 @@ pub async fn download(
     let draft_name = format!("{name}.inkeeper-part");
     if entry.folder {
         let draft = Draft(unique(to, &draft_name, false, |path| fs::create_dir(path))?.0);
-        let skipped = download_folder(files, path, &draft.0, progress).await?;
+        let skipped = download_folder(files, path, &draft.0, links, progress).await?;
         let path = unique(to, &name, false, |path| {
             if path.exists() {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -141,6 +151,7 @@ async fn download_folder(
     files: &Files,
     path: &[u8],
     to: &Path,
+    links: Links,
     progress: &Progress,
 ) -> Result<usize, Failure> {
     let (mut jobs, mut skipped, mut size) = (Vec::new(), 0, 0);
@@ -162,7 +173,8 @@ async fn download_folder(
             let inner = files::join(&path, &entry.name);
             let name = local_name(&entry.name);
             // Links to folders could lead round in circles or through the whole server.
-            if entry.special || (entry.folder && entry.link) {
+            let leads_out = entry.link && (entry.folder || links == Links::None);
+            if entry.special || leads_out {
                 skipped += 1;
             } else if entry.folder {
                 let (folder, ()) = unique(&to, &name, false, |path| fs::create_dir(path))?;

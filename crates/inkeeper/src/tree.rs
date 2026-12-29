@@ -107,6 +107,30 @@ impl Inner {
         self.last_id
     }
 
+    /// One more place at the top, by its whole path.
+    fn add_top(&mut self, name: Vec<u8>) -> u32 {
+        let entry = Entry {
+            name,
+            folder: true,
+            link: false,
+            special: false,
+            size: 0,
+            modified: None,
+        };
+        let id = self.add(0, 0, entry);
+        self.top.push(id);
+        id
+    }
+
+    fn make_lines(&mut self) {
+        let mut lines = Vec::new();
+        for id in &self.top {
+            lines.push(Line::File(*id));
+            self.lines_below(*id, &mut lines);
+        }
+        self.lines = lines;
+    }
+
     fn remove(&mut self, id: u32) {
         if let Some(node) = self.nodes.remove(&id) {
             for child in node.children.into_iter().flatten() {
@@ -226,35 +250,39 @@ impl Tree {
         self.inner.borrow().top.is_empty()
     }
 
-    /// Starts over with the home folder, which is open, and the whole server below it.
+    /// Starts over with the home folder, which is open.
     pub fn start(&self, home: Vec<u8>) {
         {
             let mut inner = self.inner.borrow_mut();
-            let mut places = vec![home];
-            if places[0] != b"/" {
-                places.push(b"/".to_vec());
-            }
-            for name in places {
-                let entry = Entry {
-                    name,
-                    folder: true,
-                    link: false,
-                    special: false,
-                    size: 0,
-                    modified: None,
-                };
-                let id = inner.add(0, 0, entry);
-                inner.top.push(id);
-            }
-            let first = inner.top[0];
+            let first = inner.add_top(home);
             inner.nodes.get_mut(&first).expect("just added").open = true;
             inner.choose_only(first);
-            let mut lines = Vec::new();
-            for id in &inner.top {
-                lines.push(Line::File(*id));
-                inner.lines_below(*id, &mut lines);
+            inner.make_lines();
+        }
+        self.notify.reset();
+    }
+
+    /// Shows the whole server below the home folder, or only that.
+    pub fn show_system(&self, shown: bool) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.top.is_empty() || inner.home() == b"/" || shown == (inner.top.len() > 1) {
+                return;
             }
-            inner.lines = lines;
+            if shown {
+                inner.add_top(b"/".to_vec());
+            } else {
+                for id in inner.top.split_off(1) {
+                    inner.remove(id);
+                }
+                let Inner { chosen, nodes, .. } = &mut *inner;
+                chosen.retain(|id| nodes.contains_key(id));
+                if !inner.nodes.contains_key(&inner.selected) {
+                    let home = inner.top[0];
+                    inner.choose_only(home);
+                }
+            }
+            inner.make_lines();
         }
         self.notify.reset();
     }
@@ -716,6 +744,7 @@ mod tests {
     fn refresh_keeps_what_is_open_and_chosen() {
         let tree = Tree::default();
         tree.start(b"/home/me".to_vec());
+        tree.show_system(true);
         assert_eq!(names(&tree), ["/home/meFolder", " Loading", "/Folder"]);
         answer(
             &tree,
@@ -844,6 +873,25 @@ mod tests {
         tree.select_also(a);
         tree.select_also(c);
         assert_eq!(tree.targets(c), [c], "one always stays");
+    }
+
+    #[test]
+    fn the_system_is_hidden() {
+        let tree = Tree::default();
+        tree.show_system(true);
+        assert!(tree.is_empty(), "there is no server yet");
+        tree.start(b"/home/me".to_vec());
+        answer(&tree, tree.refresh(), &[entry("a", false)]);
+        assert_eq!(names(&tree), ["/home/meFolder", " aFile"]);
+        tree.show_system(true);
+        assert_eq!(names(&tree), ["/home/meFolder", " aFile", "/Folder"]);
+        let whole = tree.row_data(2).unwrap().id as u32;
+        let wanted = tree.toggle(whole).unwrap();
+        answer(&tree, vec![wanted], &[entry("etc", true)]);
+        tree.select(tree.find(b"/etc").unwrap());
+        tree.show_system(false);
+        assert_eq!(names(&tree), ["/home/meFolder", " aFile"]);
+        assert_eq!(tree.selected().unwrap().path, "/home/me");
     }
 
     #[test]

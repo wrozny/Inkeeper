@@ -1,0 +1,270 @@
+// What a service needs from the machine: an administrator, its start, its ports. Also the form of a
+// website.
+
+import { Theme } from "theme.slint";
+import { CheckBox, Field, Heading, Label, Labeled, Muted, Prose, TextButton } from "controls.slint";
+import { Select } from "select.slint";
+import { State, Actions, AdminState, Reach, SetupRow, SetupState } from "state.slint";
+
+// How the work is getting on that needs an administrator. Asks for the password when the server does.
+export component AdminPart inherits VerticalLayout {
+    in property <string> folder;
+    property <AdminState> state: State.admin.folder == root.folder ? State.admin.state : AdminState.idle;
+    property <bool> asks: root.state == AdminState.password || root.state == AdminState.wrong;
+    out property <bool> busy: root.state == AdminState.busy;
+    function go-on() {
+        if password.text != "" {
+            Actions.go-on-with-task(password.text);
+            password.text = "";
+        }
+    }
+    changed asks => {
+        if root.asks {
+            password.focus();
+        }
+    }
+    spacing: 8px;
+    vertical-stretch: 0;
+    if root.state != AdminState.idle && !root.asks: Label {
+        text: root.state == AdminState.busy ? @tr("One moment…")
+            : root.state == AdminState.denied ? @tr("Your user is not allowed to use sudo on this server, so nothing was changed.")
+            : root.state == AdminState.for-now ? @tr("The port is open until the server restarts. Inkeeper found no place where its firewall keeps the rules.")
+            : root.state == AdminState.nothing-blocks ? @tr("The firewall on the server does not block anything, so nothing was changed. Something in front of it does.")
+            : root.state == AdminState.port-taken ? @tr("Another program, such as nginx or Apache, already serves websites on this server. Nothing was installed.")
+            : root.state == AdminState.same-address ? @tr("Another website has this address already. Without a domain there can be only one.")
+            : root.state == AdminState.offline ? @tr("This computer cannot reach GitHub, where Caddy comes from.")
+            : root.state == AdminState.processor ? @tr("There is no Caddy for the processor of this server.")
+            : @tr("That did not work. {}", State.admin.detail);
+        color: root.state == AdminState.busy || root.state == AdminState.for-now || root.state == AdminState.nothing-blocks ? Theme.text : Theme.error;
+        wrap: word-wrap;
+    }
+    // Kept as an element, so that it can take the focus.
+    Labeled {
+        visible: root.asks;
+        height: root.asks ? self.preferred-height : 0px;
+        label: @tr("Password on the server");
+        problem: root.state == AdminState.wrong ? @tr("Wrong password.") : "";
+        HorizontalLayout {
+            spacing: 8px;
+            password := Field {
+                horizontal-stretch: 1;
+                label: @tr("Password on the server");
+                secret: true;
+                invalid: root.state == AdminState.wrong;
+                accepted => { root.go-on(); }
+            }
+            TextButton {
+                label: @tr("Continue");
+                main: true;
+                enabled: password.text != "";
+                clicked => { root.go-on(); }
+            }
+        }
+    }
+}
+
+// Whether it starts by itself, and whether others get through to it.
+export component Machine inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    property <bool> asks;
+    property <bool> waits: State.admin.folder == root.setup.folder
+        && (State.admin.state == AdminState.busy || State.admin.state == AdminState.password || State.admin.state == AdminState.wrong);
+    // Nothing on the server is in the way any more, so it is what is in front of it.
+    property <bool> outside: State.admin.folder == root.setup.folder && State.admin.state == AdminState.nothing-blocks;
+    spacing: 12px;
+    if !root.setup.site: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: start;
+            padding-left: -6px;
+            CheckBox {
+                label: @tr("Start together with the machine");
+                checked: root.setup.boots;
+                enabled: root.setup.can-boot && !root.waits;
+                follows: true;
+                toggled(on) => { Actions.set-boot(root.setup.folder, on); }
+            }
+        }
+        Muted {
+            text: root.setup.can-boot ? @tr("Inkeeper sets up a systemd service for it as administrator (sudo). It also saves the world before the machine goes down.")
+                : @tr("This server has no systemd, so Inkeeper cannot do that here.");
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        spacing: 4px;
+        Heading { text: @tr("Reachable from outside"); }
+        Label {
+            text: root.setup.state != SetupState.on ? @tr("Start it, and Inkeeper checks whether others get through to it (port {}).", root.setup.ports)
+                : root.setup.reach == Reach.open ? @tr("Others get through to it (port {}).", root.setup.ports)
+                : root.setup.reach == Reach.blocked ? @tr("Nobody gets through to it: a firewall blocks port {}.", root.setup.ports)
+                : @tr("Checking port {}…", root.setup.ports);
+            color: root.setup.reach == Reach.blocked ? Theme.error : Theme.text;
+            wrap: word-wrap;
+        }
+    }
+    if root.setup.record != "": VerticalLayout {
+        spacing: 4px;
+        Label {
+            text: @tr("The domain {} does not lead to this server yet. Add this record where you have bought it:", root.setup.domain);
+            wrap: word-wrap;
+        }
+        Prose {
+            text: "A  " + root.setup.domain + "  " + root.setup.record;
+            accessible-label: @tr("Record for the domain");
+        }
+    }
+    if root.asks && !root.waits: Label {
+        text: @tr("Inkeeper adds a rule to the firewall of the server that lets everybody in at port {}, as administrator (sudo). It stays after a restart and goes when you delete the service.", root.setup.ports);
+        wrap: word-wrap;
+    }
+    if root.setup.reach == Reach.blocked && !root.waits: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        TextButton {
+            label: root.asks ? @tr("Open port") : @tr("Open port…");
+            main: root.asks;
+            clicked => {
+                if root.asks {
+                    Actions.open-ports(root.setup.folder);
+                }
+                root.asks = !root.asks;
+            }
+        }
+        if root.asks: TextButton {
+            label: @tr("Cancel");
+            clicked => { root.asks = false; }
+        }
+        if !root.asks: TextButton {
+            label: @tr("Check again");
+            clicked => { Actions.check-ports(root.setup.folder); }
+        }
+    }
+    AdminPart { folder: root.setup.folder; }
+    if root.setup.reach == Reach.blocked && !root.asks && !root.waits: VerticalLayout {
+        spacing: 4px;
+        Muted {
+            text: root.outside ? @tr("Most hosters have a firewall of their own, which Inkeeper cannot change. On Oracle Cloud: Networking > Virtual cloud networks > your network > Security Lists > Add Ingress Rules, with source 0.0.0.0/0, protocol TCP and this destination port:")
+                : @tr("If it stays blocked after that, your hoster has a firewall of its own. On Oracle Cloud: Networking > Virtual cloud networks > your network > Security Lists > Add Ingress Rules, with source 0.0.0.0/0, protocol TCP and this destination port:");
+            wrap: word-wrap;
+        }
+        Prose {
+            text: root.setup.ports;
+            accessible-label: @tr("Port to open");
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        alignment: end;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+    }
+}
+
+// A new website, or the settings of one.
+export component SiteForm inherits VerticalLayout {
+    in property <string> folder;
+    in property <string> name;
+    in property <string> domain;
+    in property <int> app-port;
+    callback back();
+    callback done();
+    property <bool> is-new: root.folder == "";
+    property <bool> is-app: root.app-port != 0;
+    property <bool> wrong;
+    property <int> finished: State.admin-done;
+    property <bool> saving;
+    changed finished => {
+        // Other tabs have such work as well.
+        if root.saving && root.visible {
+            root.done();
+        }
+    }
+    function save() {
+        root.saving = true;
+        root.wrong = !Actions.put-site({
+            folder: root.folder,
+            name: root.is-new ? name.text : root.name,
+            domain: domain.text,
+            is-app: root.is-app,
+            port: port.text,
+        });
+    }
+    vertical-stretch: 1;
+    spacing: 14px;
+    Labeled {
+        visible: root.is-new;
+        height: root.is-new ? self.preferred-height : 0px;
+        label: @tr("Name");
+        name := Field { label: @tr("Name"); }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 12px;
+        Labeled {
+            horizontal-stretch: 1;
+            label: @tr("What it shows");
+            Select {
+                label: @tr("What it shows");
+                options: [@tr("Files in its folder"), @tr("An application on this server")];
+                current: root.is-app ? 1 : 0;
+                chosen(i) => { root.is-app = i == 1; }
+            }
+        }
+        // Kept as an element, so that nothing typed is lost.
+        Labeled {
+            visible: root.is-app;
+            width: root.is-app ? 150px : 0px;
+            label: @tr("Its port");
+            port := Field {
+                label: @tr("Its port");
+                placeholder: "3000";
+                text: root.app-port != 0 ? root.app-port : "";
+            }
+        }
+    }
+    Muted {
+        vertical-stretch: 0;
+        text: root.is-app ? @tr("For example Node. You start the application yourself, and Caddy passes the visitors on to it.")
+            : @tr("Put your HTML, CSS and pictures into the folder public. Every change is online at once.");
+        wrap: word-wrap;
+    }
+    Labeled {
+        vertical-stretch: 0;
+        label: @tr("Domain (optional)");
+        hint: @tr("With a domain the site gets a certificate by itself. Without one it is found by the address of the server and is not encrypted.");
+        domain := Field {
+            label: @tr("Domain (optional)");
+            placeholder: @tr("example.com");
+            text: root.domain;
+        }
+    }
+    if root.wrong: Label {
+        text: @tr("Check the domain, such as example.com, and the port: a number other than 80 and 443.");
+        color: Theme.error;
+        wrap: word-wrap;
+    }
+    if root.is-new && State.admin.state == AdminState.idle: Muted {
+        text: @tr("The first website on a server brings the program Caddy with it. Inkeeper sets it up as a service as administrator (sudo).");
+        wrap: word-wrap;
+    }
+    admin := AdminPart { folder: root.folder; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+        TextButton {
+            label: root.is-new ? @tr("Add website") : @tr("Save");
+            main: true;
+            enabled: !admin.busy && (!root.is-new || name.text != "");
+            clicked => { root.save(); }
+        }
+    }
+}

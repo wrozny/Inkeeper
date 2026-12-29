@@ -6,9 +6,12 @@ import { CheckBox, Field, Heading, Icon, IconButton, Label, Labeled, Muted, Pres
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { SetupStep } from "files.slint";
-import { State, Actions, ModRow, OptionsState, ProjectRow, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
+import { FolderAccess } from "access.slint";
+import { AdminPart, Machine, SiteForm } from "machine.slint";
+import { State, Actions, ModRow, OptionsState, ProjectRow, Reach, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
 
-enum Page { overview, types, new, mods, add, options }
+
+enum Page { overview, types, new, new-site, mods, add, options }
 
 component Setup inherits Rectangle {
     in property <SetupRow> setup;
@@ -16,6 +19,7 @@ component Setup inherits Rectangle {
     callback update();
     callback console();
     callback options();
+    callback fix();
     property <bool> off: root.setup.state == SetupState.off;
     property <string> state: root.setup.state == SetupState.on ? @tr("Running")
         : root.setup.state == SetupState.starting ? @tr("Starting…")
@@ -50,17 +54,29 @@ component Setup inherits Rectangle {
                     max-width: 260px;
                     overflow: elide;
                 }
-                Muted { text: root.state; }
+                Muted { text: root.setup.boots ? @tr("{} · starts with the machine", root.state) : root.state; }
             }
             Muted {
-                text: root.setup.detail;
+                text: !root.setup.site ? root.setup.detail
+                    : root.setup.app-port == 0 ? @tr("Files from {}", root.setup.folder + "/public")
+                    : root.setup.answers ? @tr("Application on port {}", root.setup.app-port)
+                    : @tr("Application on port {}, where nothing answers yet", root.setup.app-port);
                 overflow: elide;
             }
-            Prose {
-                font-size: Theme.small;
-                color: Theme.muted;
-                text: root.setup.address;
-                accessible-label: @tr("Address for players");
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Prose {
+                    font-size: Theme.small;
+                    color: Theme.muted;
+                    text: root.setup.address;
+                    accessible-label: root.setup.site ? @tr("Address of the website") : @tr("Address for players");
+                }
+                if root.setup.reach == Reach.open && root.setup.record == "": Muted { text: @tr("reachable"); }
+                if root.setup.reach == Reach.blocked || root.setup.record != "": Muted {
+                    text: root.setup.reach == Reach.blocked ? @tr("not reachable from outside") : @tr("domain leads elsewhere");
+                    color: Theme.error;
+                }
             }
         }
         if root.setup.newer != "" && root.setup.state != SetupState.busy: VerticalLayout {
@@ -71,7 +87,15 @@ component Setup inherits Rectangle {
                 clicked => { root.update(); }
             }
         }
-        if root.setup.state == SetupState.on || root.setup.state == SetupState.starting: VerticalLayout {
+        if root.setup.reach == Reach.blocked || root.setup.record != "": VerticalLayout {
+            alignment: center;
+            TextButton {
+                label: @tr("Fix…");
+                accessible-description: root.setup.name;
+                clicked => { root.fix(); }
+            }
+        }
+        if !root.setup.site && (root.setup.state == SetupState.on || root.setup.state == SetupState.starting): VerticalLayout {
             alignment: center;
             TextButton {
                 label: @tr("Console");
@@ -560,22 +584,33 @@ component Danger inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
     property <bool> asks;
+    // Once it is gone there is nothing left to show here.
+    property <int> done: State.admin-done;
+    changed done => { root.back(); }
     spacing: 12px;
     Heading {
         text: @tr("Delete {}", root.setup.name);
         overflow: elide;
     }
     Label {
-        text: @tr("The world, the mods and all settings are deleted. There is no recycle bin to get them back from.");
+        text: root.setup.site ? @tr("The website is taken offline. Its files stay on the server unless you delete them as well.")
+            : @tr("The world, the mods and all settings are deleted. There is no recycle bin to get them back from.");
         wrap: word-wrap;
     }
-    if root.setup.state != SetupState.off: Label {
+    if !root.setup.site && root.setup.state != SetupState.off: Label {
         text: @tr("The server is stopped before, and all players are disconnected.");
         wrap: word-wrap;
     }
-    Muted {
+    if !root.setup.site: Muted {
         text: @tr("Copies of earlier versions in the folder minecraft/backups stay.");
         wrap: word-wrap;
+    }
+    HorizontalLayout {
+        visible: root.setup.site;
+        height: root.setup.site ? self.preferred-height : 0px;
+        alignment: start;
+        padding-left: -6px;
+        files := CheckBox { label: @tr("Also delete its files"); }
     }
     if !root.asks: HorizontalLayout {
         alignment: start;
@@ -597,11 +632,12 @@ component Danger inherits VerticalLayout {
             main: true;
             danger: true;
             clicked => {
-                Actions.delete-setup(root.setup.folder);
-                root.back();
+                Actions.delete-setup(root.setup.folder, files.checked);
+                root.asks = false;
             }
         }
     }
+    AdminPart { folder: root.setup.folder; }
     Rectangle { vertical-stretch: 1; }
     HorizontalLayout {
         alignment: end;
@@ -620,7 +656,12 @@ component Options inherits HorizontalLayout {
     property <int> tab: root.first-tab;
     vertical-stretch: 1;
     spacing: 20px;
-    init => { Actions.look-at-options(root.setup.folder); }
+    init => {
+        Actions.forget-task();
+        if !root.setup.site {
+            Actions.look-at-options(root.setup.folder);
+        }
+    }
     property <OptionsState> state: State.options-state;
     changed state => {
         if root.state == OptionsState.saved {
@@ -637,6 +678,15 @@ component Options inherits HorizontalLayout {
             selected: root.tab == 0;
             clicked => { root.tab = 0; }
         }
+        Tab {
+            label: root.setup.site ? @tr("Reachability") : @tr("Start and port");
+            icon: @image-url("icons/plug.svg");
+            selected: root.tab == 4;
+            clicked => {
+                Actions.forget-task();
+                root.tab = 4;
+            }
+        }
         if root.setup.has-versions: Tab {
             label: @tr("Version");
             icon: @image-url("icons/archive.svg");
@@ -644,10 +694,22 @@ component Options inherits HorizontalLayout {
             clicked => { root.tab = 2; }
         }
         Tab {
+            label: @tr("Agents (MCP)");
+            icon: @image-url("icons/agent.svg");
+            selected: root.tab == 3;
+            clicked => {
+                Actions.look-at-setup-grant(root.setup.folder);
+                root.tab = 3;
+            }
+        }
+        Tab {
             label: @tr("Danger zone");
             icon: @image-url("icons/attention.svg");
             selected: root.tab == 1;
-            clicked => { root.tab = 1; }
+            clicked => {
+                Actions.forget-task();
+                root.tab = 1;
+            }
         }
     }
     Rectangle {
@@ -657,14 +719,31 @@ component Options inherits HorizontalLayout {
     Rectangle {
         horizontal-stretch: 1;
         // It stays while the other tab is shown, so that nothing typed is lost.
-        if State.options-state != OptionsState.loading: General {
+        if root.setup.site: SiteForm {
+            visible: root.tab == 0;
+            width: 100%;
+            height: 100%;
+            folder: root.setup.folder;
+            name: root.setup.name;
+            domain: root.setup.domain;
+            app-port: root.setup.app-port;
+            back => { root.back(); }
+            done => { root.back(); }
+        }
+        if root.tab == 4: Machine {
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
+        if !root.setup.site && State.options-state != OptionsState.loading: General {
             visible: root.tab == 0;
             width: 100%;
             height: 100%;
             setup: root.setup;
             back => { root.back(); }
         }
-        if root.tab == 0 && State.options-state == OptionsState.loading: VerticalLayout {
+        if !root.setup.site && root.tab == 0 && State.options-state == OptionsState.loading: VerticalLayout {
             width: 100%;
             height: 100%;
             spacing: 14px;
@@ -688,6 +767,12 @@ component Options inherits HorizontalLayout {
             setup: root.setup;
             back => { root.back(); }
         }
+        if root.tab == 3: FolderAccess {
+            width: 100%;
+            height: 100%;
+            leave: @tr("Back");
+            done => { root.back(); }
+        }
         if root.tab == 1: Danger {
             width: 100%;
             height: 100%;
@@ -701,12 +786,18 @@ component Options inherits HorizontalLayout {
 component Types inherits VerticalLayout {
     callback back();
     callback minecraft();
+    callback site();
     vertical-stretch: 1;
     spacing: 14px;
     Type {
         label: @tr("Minecraft");
         detail: @tr("A server for you and your friends, with Java, mods and scripts to start and stop it.");
         clicked => { root.minecraft(); }
+    }
+    Type {
+        label: @tr("Website");
+        detail: @tr("Your files or an application, with a domain and a certificate if you like.");
+        clicked => { root.site(); }
     }
     Rectangle { vertical-stretch: 1; }
     HorizontalLayout {
@@ -866,13 +957,18 @@ export component SetupsDialog inherits Dialog {
     // A console was opened in the terminals.
     callback open-console();
     property <Page> page;
-    // The setup whose mods or options are on the screen.
-    property <SetupRow> chosen;
+    // The setup whose mods or options are on the screen. It changes while they are open.
+    property <string> chosen-folder;
+    property <SetupRow> chosen: root.row-of(root.chosen-folder);
+    pure function row-of(folder: string) -> SetupRow {
+        State.setups[Actions.place-of-setup(folder, State.setups)]
+    }
     property <int> first-tab;
     property <bool> updates: State.work.kind == WorkKind.update;
     property <bool> working: (State.work.kind == WorkKind.set-up || root.updates) && State.work.name != "";
     title: root.page == Page.types ? @tr("Add a service")
         : root.page == Page.new ? @tr("New Minecraft server")
+        : root.page == Page.new-site ? @tr("New website")
         : root.page == Page.mods || root.page == Page.add ? @tr("Mods for {}", root.chosen.name)
         : root.page == Page.options ? @tr("Options of {}", root.chosen.name)
         : @tr("Services on {}", State.server.name);
@@ -918,7 +1014,7 @@ export component SetupsDialog inherits Dialog {
             }
             if !State.setups-busy: Muted {
                 horizontal-alignment: center;
-                text: @tr("Add a service, such as a Minecraft server, and Inkeeper sets it up for you.");
+                text: @tr("Add a service, such as a Minecraft server or a website, and Inkeeper sets it up for you.");
                 wrap: word-wrap;
             }
         }
@@ -927,17 +1023,22 @@ export component SetupsDialog inherits Dialog {
             for setup in State.setups: Setup {
                 setup: setup;
                 mods => {
-                    root.chosen = setup;
+                    root.chosen-folder = setup.folder;
                     root.page = Page.mods;
                 }
                 update => {
-                    root.chosen = setup;
+                    root.chosen-folder = setup.folder;
                     root.first-tab = 2;
                     root.page = Page.options;
                 }
                 options => {
-                    root.chosen = setup;
+                    root.chosen-folder = setup.folder;
                     root.first-tab = 0;
+                    root.page = Page.options;
+                }
+                fix => {
+                    root.chosen-folder = setup.folder;
+                    root.first-tab = 4;
                     root.page = Page.options;
                 }
                 console => {
@@ -950,9 +1051,6 @@ export component SetupsDialog inherits Dialog {
             spacing: 12px;
             Muted {
                 horizontal-stretch: 1;
-                text: State.setups.length == 0 ? ""
-                    : @tr("If nobody can join, open the port of the game (usually 25565) in the firewall of the server. On Oracle Cloud also in the security list of its network.");
-                wrap: word-wrap;
             }
             VerticalLayout {
                 alignment: center;
@@ -968,11 +1066,17 @@ export component SetupsDialog inherits Dialog {
     if root.page == Page.types: Types {
         back => { root.page = Page.overview; }
         minecraft => { root.page = Page.new; }
+        site => { root.page = Page.new-site; }
     }
     if root.page == Page.new: New {
         back => { root.page = Page.types; }
         created => { root.page = Page.overview; }
         open-key => { root.open-key(); }
+    }
+    if root.page == Page.new-site: SiteForm {
+        init => { Actions.forget-task(); }
+        back => { root.page = Page.types; }
+        done => { root.page = Page.overview; }
     }
     if root.page == Page.mods: Mods {
         setup: root.chosen;
