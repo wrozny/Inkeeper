@@ -100,8 +100,21 @@ def mcp_instruction(env):
     assert not settings.all("Copy instruction", "Button")
     there = pathlib.Path(shutil.copy(MCP, programs))
     settings.hides(missing)
-    settings.click("Copy instruction")
-    settings.shows("Copied", "Button")
+
+    def places():
+        """Where the right edges of the button and of the list below it are."""
+        button = (settings.all("Copy instruction", "Button") or settings.all("Copied", "Button"))[0]
+        both = button, settings.all("Agents on 127.0.0.1", "Combobox")[0]
+        return [one["absolutePosition"]["x"] + one["size"]["width"] for one in both]
+
+    before = places()
+    for again in range(2):
+        settings.click("Copy instruction")
+        settings.shows("Copied", "Button")
+        time.sleep(0.2)
+        assert places() == before, (places(), before)
+        settings.shows("Copy instruction", "Button")
+        assert places() == before, (places(), before)
     window.key(window.ESCAPE)
     menu(window, "note.txt", "Edit")
     window.click(content("note.txt"), "TextInput")
@@ -180,3 +193,99 @@ def mcp_impostor(env):
     env.server(port, env.host_key("other"), env.path / ".ssh" / "id_ed25519")
     answer = Agent(env).call("list_files", server="127.0.0.1")
     assert answer.startswith("!The server has another key than before"), answer
+
+
+@case
+def mcp_folders(env):
+    """With access to a folder an agent changes the settings in it and gets nowhere else: not with
+    `..`, not through links, not with commands. The user gives and takes it in the files."""
+    game = env.files / "game"
+    (game / "config").mkdir(parents=True)
+    (game / "server.properties").write_text("motd=old\n")
+    (game / "start.sh").write_text("java\n")
+    (game / "inkeeper.json").write_text("{}")
+    (env.files / "gamer").mkdir()
+    (env.files / "gamer" / "x.txt").write_text("secret")
+    (env.files / "secret.txt").write_text("secret")
+    (game / "out.txt.@link").write_text("/home/ubuntu/secret.txt")
+    (game / "up.@link").write_text("/home/ubuntu")
+    (game / "broken.txt.@link").write_text("/home/ubuntu/made.txt")
+    window, _, _ = with_files(env)
+
+    def give(level):
+        menu(window, "game", "Access for agents…")
+        dialog = window.inside("Access for agents")
+        dialog.shows("~/game")
+        dialog.choose("What agents may do", level)
+        dialog.click("Give access" if dialog.all("Give access", "Button") else "Save")
+        window.hides("Access for agents", "Groupbox")
+
+    agent = Agent(env)
+
+    def call(tool, **arguments):
+        return agent.call(tool, server="127.0.0.1", **arguments)
+
+    give("Only read")
+    window.wait(lambda: "in ~/game read. No commands" in agent.call("list_servers"))
+    assert "server.properties" in call("list_files", path="~/game")
+    assert call("read_file", path="game/server.properties") == "motd=old\n"
+    assert call("write_file", path="game/a.txt", text="").startswith("!You may look at")
+
+    give("Change settings files")
+    window.wait(lambda: "text files with settings" in agent.call("list_servers"))
+    assert call("edit_file", path="/home/ubuntu/game/server.properties", old="old", new="new").startswith("Replaced")
+    assert (game / "server.properties").read_text() == "motd=new\n"
+    assert call("write_file", path="game/config/new.toml", text="a = 1\n").startswith("Wrote")
+    here = env.path / "agent"
+    here.mkdir()
+    (here / "mod.jar").write_text("jar")
+    for tool, more in (
+        ("write_file", {"path": "game/start.sh", "text": "evil", "overwrite": True}),
+        ("write_file", {"path": "game/inkeeper.json", "text": "evil", "overwrite": True}),
+        ("write_file", {"path": "game/new.sh", "text": "evil"}),
+        ("delete", {"path": "game/start.sh"}),
+        ("upload", {"from": str(here / "mod.jar"), "folder": "game"}),
+    ):
+        answer = call(tool, **more)
+        assert answer.startswith("!You may look at"), (tool, answer)
+    assert call("run_command", command="touch x").startswith("!On 127.0.0.1 you may only work in some folders")
+
+    for path in ("secret.txt", "game/../secret.txt", "/home/ubuntu/gamer/x.txt", "/etc", "~", "nothing-here",
+                 "game/out.txt", "game/up", "game/up/secret.txt", "game/broken.txt"):
+        for tool, more in (
+            ("read_file", {}),
+            ("list_files", {}),
+            ("write_file", {"text": "evil", "overwrite": True}),
+            ("edit_file", {"old": "secret", "new": "evil"}),
+            ("delete", {}),
+            ("download", {"to": str(here)}),
+        ):
+            # A link itself is in the folder, so it has another answer.
+            if tool == "delete" and path in ("game/out.txt", "game/up", "game/broken.txt"):
+                continue
+            answer = call(tool, path=path, **more)
+            assert "is not there or not in a folder you may use" in answer, (tool, path, answer)
+    assert "is not there or not" in call("upload", **{"from": str(here / "mod.jar")}, folder="~")
+    assert (env.files / "secret.txt").read_text() == "secret"
+    assert not (env.files / "made.txt").exists()
+    assert sorted(p.name for p in here.iterdir()) == ["mod.jar"]
+    assert "Left out" in call("download", path="game", to=str(here))
+    assert not (here / "game" / "out.txt").exists() and (here / "game" / "config" / "new.toml").exists()
+
+    give("Change everything in it")
+    window.wait(lambda: "upload and delete" in agent.call("list_servers"))
+    assert "Copied" in call("upload", **{"from": str(here / "mod.jar")}, folder="game")
+    assert call("delete", path="game/start.sh").startswith("Deleted")
+    assert call("delete", path="game").startswith("!You may look at")
+    assert game.exists() and not (game / "start.sh").exists()
+
+    # The settings list it, and taking it away works at once.
+    settings = open_settings(window, "127.0.0.1")
+    settings.click("Agents (MCP)", "Tab")
+    settings.shows("~/game", "ListItem")
+    assert settings.value("Agents in ~/game", "Combobox") == "Change everything in it"
+    settings.choose("Agents in ~/game", "Only read")
+    window.wait(lambda: call("delete", path="game/config").startswith("!You may look at"))
+    settings.click("Take access away")
+    settings.hides("~/game", "ListItem")
+    window.wait(lambda: "is not there or not" in call("read_file", path="game/server.properties"))

@@ -21,3 +21,27 @@ debug = false
 lto = true
 codegen-units = 1
 strip = true
+
+# Used once in a while, or mostly the code Slint makes of the interface: small is better than fast.
+[profile.release.package.inkeeper]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.image]
+opt-level = "s"
+[profile.release.package.image-webp]
+opt-level = "s"
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+[profile.release.package.gif]
+opt-level = "s"
+[profile.release.package.muda]
+opt-level = "s"
+[profile.release.package.jiff]
+opt-level = "s"
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.ureq]
+opt-level = "s"
+[profile.release.package.url]
+opt-level = "s"

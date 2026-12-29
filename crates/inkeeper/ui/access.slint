@@ -1,0 +1,85 @@
+// What agents may do in one folder of the server.
+
+import { Theme } from "theme.slint";
+import { Label, Labeled, Muted, TextButton } from "controls.slint";
+import { Dialog } from "dialog.slint";
+import { Select } from "select.slint";
+import { State, Actions } from "state.slint";
+
+export global Levels {
+    // In the order of `Actions.set-grant`.
+    out property <[string]> names: [@tr("Only read"), @tr("Change settings files"), @tr("Change everything in it")];
+}
+
+// Fill `State.grant` before it is shown.
+export component FolderAccess inherits VerticalLayout {
+    in property <string> leave;
+    callback done();
+    property <int> level: State.grant.level;
+    public function save() {
+        Actions.set-grant(State.server.id, State.grant.path, root.level);
+        root.done();
+    }
+    spacing: 14px;
+    Label {
+        text: State.grant.path;
+        wrap: char-wrap;
+    }
+    Labeled {
+        label: @tr("What agents may do");
+        Select {
+            label: @tr("What agents may do");
+            options: Levels.names;
+            current: root.level;
+            chosen(i) => { root.level = i; }
+        }
+    }
+    Label {
+        text: root.level == 0 ? @tr("They see every file in this folder, also passwords in them.")
+            : root.level == 1 ? @tr("They see every file in this folder and change text files with settings, such as .properties, .yml, .json or .toml. No programs, scripts or mods, and they delete nothing.")
+            : @tr("They also write, upload and delete everything in this folder. What they put there can run with the rights of your user, for example when a service starts.");
+        wrap: word-wrap;
+    }
+    // Access to the whole server gives way to the folders.
+    if State.server.agents > 1: Label {
+        text: State.server.agents == 2 ? @tr("Right now agents may read the whole server. Once you save, they only get to the folders you have chosen.")
+            : @tr("Right now agents may do everything on this server. Once you save, they only get to the folders you have chosen.");
+        color: Theme.error;
+        wrap: word-wrap;
+    }
+    if State.server.agents <= 1: Muted {
+        text: @tr("They get to nothing else on this server and run no commands. All folders are listed in Settings > Agents.");
+        wrap: word-wrap;
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px;
+        if State.grant.given: TextButton {
+            label: @tr("Take access away");
+            clicked => {
+                Actions.set-grant(State.server.id, State.grant.path, -1);
+                root.done();
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        TextButton {
+            label: root.leave;
+            clicked => { root.done(); }
+        }
+        TextButton {
+            label: State.grant.given ? @tr("Save") : @tr("Give access");
+            main: true;
+            clicked => { root.save(); }
+        }
+    }
+}
+
+export component AccessDialog inherits Dialog {
+    title: @tr("Access for agents");
+    card-width: 480px;
+    accepted => { access.save(); }
+    access := FolderAccess {
+        leave: @tr("Cancel");
+        done => { root.close(); }
+    }
+}

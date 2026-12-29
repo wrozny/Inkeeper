@@ -139,6 +139,8 @@ impl Shell {
         let Some(connection) = &self.connection else {
             return self.show_save_problem(SaveProblem::Gone, "");
         };
+        // The window does not offer it either.
+        let admin = admin && self.settings.system_files;
         let rights = match (admin, password.is_empty()) {
             (false, _) => Rights::User,
             (true, true) => Rights::Admin(None),

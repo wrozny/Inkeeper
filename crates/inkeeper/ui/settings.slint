@@ -1,29 +1,10 @@
+import { Levels } from "access.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Heading, Label, Muted, Icon, Pressable, TextButton, CheckBox, Field, Labeled, Prose } from "controls.slint";
+import { Tab, Heading, Label, Muted, Icon, IconButton, Pressable, TextButton, CheckBox, Clipboard, Field, Labeled, Prose } from "controls.slint";
 import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { State, Actions, WebProblem } from "state.slint";
-
-component Tab inherits Pressable {
-    in property <image> icon;
-    height: Theme.control;
-    accessible-role: tab;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 8px;
-        VerticalLayout {
-            alignment: center;
-            Icon { source: root.icon; }
-        }
-        Label {
-            horizontal-stretch: 1;
-            text: root.label;
-            overflow: elide;
-        }
-    }
-}
 
 // One setting: its name on the left, its control on the right.
 component Setting inherits HorizontalLayout {
@@ -89,14 +70,7 @@ component Files inherits VerticalLayout {
 component Agents inherits Rectangle {
     // Long enough to be read.
     property <bool> copied;
-    // The way to the clipboard of the system.
-    clipboard := TextInput {
-        visible: false;
-        width: 0px;
-        height: 0px;
-        single-line: false;
-        accessible-role: none;
-    }
+    clipboard := Clipboard { }
     Timer {
         interval: 2s;
         running: root.copied;
@@ -131,13 +105,11 @@ component Agents inherits Rectangle {
                         label: root.copied ? @tr("Copied") : @tr("Copy instruction");
                         icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
                         clicked => {
-                            clipboard.text = @tr("Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run this command:")
+                            clipboard.put(@tr("Connect to the MCP server of Inkeeper, so that you can work on my servers. With Claude Code run this command:")
                                 + "\n\n" + State.agent-command + "\n\n"
                                 + @tr("Any other MCP client takes this entry in its settings:")
                                 + "\n\n" + State.agent-entry + "\n\n"
-                                + @tr("Then start a new conversation and call list_servers.");
-                            clipboard.select-all();
-                            clipboard.copy();
+                                + @tr("Then start a new conversation and call list_servers."));
                             root.copied = true;
                         }
                     }
@@ -184,18 +156,58 @@ component Agents inherits Rectangle {
                 spacing: 4px;
                 Heading { text: @tr("What agents may do"); }
                 Muted {
-                    text: @tr("Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well.");
+                    text: @tr("Reading includes every file your user can read there, also passwords in them. Everything means changing and deleting files and running commands as well. It is safest to choose folders.");
                     wrap: word-wrap;
                 }
             }
-            for server in State.servers: Setting {
-                label: server.name;
-                Select {
-                    width: 180px;
-                    label: @tr("Agents on {}", server.name);
-                    options: [@tr("Nothing"), @tr("Only read"), @tr("Everything")];
-                    current: server.agents;
-                    chosen(i) => { Actions.choose-access(server.id, i); }
+            for server in State.servers: VerticalLayout {
+                spacing: 6px;
+                Setting {
+                    label: server.name;
+                    Select {
+                        width: 210px;
+                        label: @tr("Agents on {}", server.name);
+                        options: [@tr("Nothing"), @tr("Chosen folders"), @tr("Only read"), @tr("Everything")];
+                        current: server.agents;
+                        chosen(i) => { Actions.choose-access(server.id, i); }
+                    }
+                }
+                if server.agents == 1: VerticalLayout {
+                    padding-left: 14px;
+                    spacing: 6px;
+                    for grant in server.folders: HorizontalLayout {
+                        spacing: 8px;
+                        accessible-role: list-item;
+                        accessible-label: grant.path;
+                        Label {
+                            horizontal-stretch: 1;
+                            text: grant.path;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                label: @tr("Take access away");
+                                accessible-description: grant.path;
+                                icon: @image-url("icons/close.svg");
+                                clicked => { Actions.set-grant(server.id, grant.path, -1); }
+                            }
+                        }
+                        Select {
+                            width: 210px;
+                            label: @tr("Agents in {}", grant.path);
+                            options: Levels.names;
+                            current: grant.level;
+                            chosen(i) => { Actions.set-grant(server.id, grant.path, i); }
+                        }
+                    }
+                    Muted {
+                        text: server.folders.length == 0
+                            ? @tr("No folder yet, so agents get to nothing. Right-click a folder in the files and choose Access for agents, or use the options of a service.")
+                            : @tr("More folders: right-click one in the files, or use the options of a service.");
+                        wrap: word-wrap;
+                    }
                 }
             }
             if State.servers.length == 0: Muted { text: @tr("There is no server yet."); }
@@ -203,7 +215,7 @@ component Agents inherits Rectangle {
     }
 }
 
-component Addons inherits VerticalLayout {
+component Services inherits VerticalLayout {
     property <string> page: "console.curseforge.com";
     alignment: start;
     spacing: 12px;
@@ -262,6 +274,26 @@ component Addons inherits VerticalLayout {
     }
 }
 
+// What can break a server. Off until the user wants it.
+component Danger inherits VerticalLayout {
+    alignment: start;
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: start;
+        // The box lines up with the texts.
+        padding-left: -6px;
+        CheckBox {
+            label: @tr("Show system files and allow changing them");
+            checked: State.system-files;
+            toggled(shown) => { Actions.choose-system-files(shown); }
+        }
+    }
+    Muted {
+        text: @tr("The whole server appears below your home folder. When your user may not write to a file, the editor offers to save it as administrator (sudo) and asks each time. A mistake in a system file can lock you out of the server.");
+        wrap: word-wrap;
+    }
+}
+
 // Tabs on the left, the settings of the selected one on the right.
 export component SettingsDialog inherits Dialog {
     title: @tr("Settings");
@@ -297,10 +329,16 @@ export component SettingsDialog inherits Dialog {
                 clicked => { root.tab = 2; }
             }
             Tab {
-                label: @tr("Addons");
+                label: @tr("Services");
                 icon: @image-url("icons/addon.svg");
                 selected: root.tab == 3;
                 clicked => { root.tab = 3; }
+            }
+            Tab {
+                label: @tr("Danger zone");
+                icon: @image-url("icons/attention.svg");
+                selected: root.tab == 4;
+                clicked => { root.tab = 4; }
             }
         }
         Rectangle {
@@ -310,6 +348,7 @@ export component SettingsDialog inherits Dialog {
         if root.tab == 0: Appearance { horizontal-stretch: 1; }
         if root.tab == 1: Files { horizontal-stretch: 1; }
         if root.tab == 2: Agents { horizontal-stretch: 1; }
-        if root.tab == 3: Addons { horizontal-stretch: 1; }
+        if root.tab == 3: Services { horizontal-stretch: 1; }
+        if root.tab == 4: Danger { horizontal-stretch: 1; }
     }
 }

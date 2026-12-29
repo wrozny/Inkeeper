@@ -94,11 +94,11 @@ component Toast inherits Rectangle {
             ? @tr("The server does not offer {} for installation. You have to add it in the terminal.", toast.detail)
         : root.kind == ToastKind.install-stopped
             ? @tr("The connection was lost while installing {}", toast.detail)
-        : root.kind == ToastKind.setup-done ? @tr("{} is set up. Start it under Addons.", toast.detail)
+        : root.kind == ToastKind.setup-done ? @tr("{} is set up. Start it under Services.", toast.detail)
         : root.kind == ToastKind.setup-offline
             ? @tr("The pages with the versions cannot be reached from this computer. Needed for {}.", toast.detail)
         : root.kind == ToastKind.setup-key
-            ? @tr("CurseForge does not accept your API key for {}. Check it in the settings under Addons.", toast.detail)
+            ? @tr("CurseForge does not accept your API key for {}. Check it in the settings under Services.", toast.detail)
         : root.kind == ToastKind.setup-processor ? @tr("There is no Java for the processor of this server: {}", toast.detail)
         : root.kind == ToastKind.setup-no-version ? @tr("There is no version of {} that fits.", toast.detail)
         : root.kind == ToastKind.setup-blocked
@@ -108,7 +108,7 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.setup-full ? @tr("There is no room on the server for {}", toast.detail)
         : root.kind == ToastKind.setup-stopped ? @tr("The connection was lost while setting up {}", toast.detail)
         : root.kind == ToastKind.update-stopped
-            ? @tr("The connection was lost while updating {}. Nothing is lost, but look under Addons whether the server runs.", toast.detail)
+            ? @tr("The connection was lost while updating {}. Nothing is lost, but look under Services whether the server runs.", toast.detail)
         : root.kind == ToastKind.setup-updated ? @tr("The version before is kept in {}", toast.detail)
         : root.kind == ToastKind.update-kept
             ? @tr("The new version has changed these files as well. What it has brought is in the folder new-from-pack.\n{}", toast.detail)

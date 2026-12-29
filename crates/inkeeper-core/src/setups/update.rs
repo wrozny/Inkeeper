@@ -1,4 +1,4 @@
-//! Brings a Minecraft to a newer version of its modpack.
+//! Brings a Minecraft to another version of its modpack, mostly a newer one.
 //!
 //! The new version is set up in a draft like a new server, while the old one still runs. Then what does
 //! not come from the pack is copied into it: the world, settings, mods that were added and files that
@@ -11,8 +11,9 @@ use super::{
         About, Failure, GREG, Minecraft, Release, Site, State, Step, draft_name, greg_pack, home,
         install_all, look, said, switch, unpack,
     },
+    versions::{self, Version},
 };
-use crate::{connection::Connection, transfer::Progress};
+use crate::{connection::Connection, transfer::Progress, web};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::atomic::Ordering,
@@ -33,14 +34,20 @@ pub struct Updated {
     pub failed_start: Option<String>,
 }
 
-/// The newest version of the pack for the same version of the game, if it is another one than what is
-/// installed. With another version of the game the world would be converted, which has no way back.
-async fn newest(about: &About, key: Option<&str>) -> Result<Option<Release>, Failure> {
+/// The chosen version of the pack or else the newest, for the same version of the game, if it is another
+/// one than what is installed. With another version of the game the world would be converted, which has no way back.
+async fn other(
+    about: &About,
+    key: Option<&str>,
+    version: Option<&str>,
+) -> Result<Option<Release>, Failure> {
     let release = if about.project != 0 {
         let key = key.ok_or(Failure::Key)?;
-        Release::curse(key, about.project, Some(&about.game)).await?
+        let file = version.map(str::parse).transpose();
+        let file = file.map_err(|_| Failure::NoVersion)?;
+        Release::curse(key, about.project, Some(&about.game), file).await?
     } else if about.pack.starts_with(GREG) {
-        Release::greg(None).await?
+        Release::greg(version).await?
     } else {
         return Ok(None);
     };
@@ -51,15 +58,45 @@ async fn newest(about: &About, key: Option<&str>) -> Result<Option<Release>, Fai
     Ok(is_new.then_some(release))
 }
 
-/// The name of a newer version of the pack.
-pub async fn newer(about: &About, key: Option<&str>) -> Result<Option<String>, Failure> {
-    Ok(newest(about, key).await?.map(|release| release.name()))
+/// Whether its makers offer other versions that can take its place.
+pub fn has_versions(about: &About) -> bool {
+    about.project != 0 || about.pack.starts_with(GREG)
 }
 
-/// Dropping this leaves the server as it was, but maybe stopped.
+/// The versions of its pack for the same version of the game, the newest first, and the place of the one
+/// that is installed. TerraFirmaGreg tells the version of the game only later.
+pub async fn versions(
+    about: &About,
+    key: Option<&str>,
+) -> Result<(Vec<Version>, Option<usize>), web::Failure> {
+    let (all, installed) = if about.project != 0 {
+        let key = key.ok_or(web::Failure::Refused)?;
+        let all = curseforge::versions(key, about.project, Some(&about.game), None).await?;
+        (all, about.file.to_string())
+    } else {
+        let installed = about.pack.strip_prefix(GREG).unwrap_or_default();
+        (versions::versions_of_greg().await?, installed.to_owned())
+    };
+    let place = all.iter().position(|one| one.id == installed);
+    Ok((all, place))
+}
+
+/// The name of a newer version of the pack.
+pub async fn newer(about: &About, key: Option<&str>) -> Result<Option<String>, Failure> {
+    let Some(release) = other(about, key, None).await? else {
+        return Ok(None);
+    };
+    // Somebody who has chosen a beta can be ahead of the newest finished version.
+    let (all, installed) = versions(about, key).await?;
+    let is_ahead = installed.is_some_and(|place| place <= versions::best(&all));
+    Ok((!is_ahead).then(|| release.name()))
+}
+
+/// To this version, or else to the newest. Dropping this leaves the server as it was, but maybe stopped.
 pub async fn update(
     connection: &Connection,
     server: &Minecraft,
+    version: Option<&str>,
     key: Option<&str>,
     progress: &Progress,
 ) -> Result<Updated, Failure> {
@@ -72,7 +109,7 @@ pub async fn update(
     let mut all = host.servers.iter();
     let server = all.find(|one| one.folder == server.folder);
     let server = server.ok_or(Failure::NoVersion)?.clone();
-    let release = newest(&server.about, key).await?;
+    let release = other(&server.about, key, version).await?;
     let release = release.ok_or(Failure::NoVersion)?;
     let base = format!("{}/minecraft", home(connection).await?);
     let site = |draft: String| Site {

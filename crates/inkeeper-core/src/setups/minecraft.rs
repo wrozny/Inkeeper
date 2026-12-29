@@ -6,7 +6,7 @@
 
 use super::{
     curseforge::{self, File},
-    script,
+    machine, script,
     versions::{self, Greg, Kind, Program, Remote},
 };
 use crate::{command, connection::Connection, extract, transfer::Progress, web};
@@ -37,10 +37,15 @@ pub enum From {
         game: String,
     },
     /// A modpack of CurseForge, by the number of its project.
+    /// Without a file it is the newest.
     Pack {
         project: u32,
+        file: Option<u32>,
     },
-    TerraFirmaGreg,
+    /// Without a version it is the newest.
+    TerraFirmaGreg {
+        version: Option<String>,
+    },
 }
 
 /// The parts of the work, as `Progress::step` counts them.
@@ -154,11 +159,20 @@ pub struct Host {
     pub memory: u32,
     pub room: u32,
     pub lacks: Vec<String>,
+    /// Services can start together with the machine, because it has systemd.
+    pub can_boot: bool,
+    /// The folders of those that do.
+    pub boots: Vec<String>,
+    /// Ports that were opened from here.
+    pub opened: Vec<u16>,
     pub servers: Vec<Minecraft>,
 }
 
 pub async fn look(connection: &Connection) -> Result<Host, Failure> {
-    let line = command::script(&[script::RUNNING, script::LOOK].concat(), &[]);
+    let line = command::script(
+        &[script::RUNNING, machine::UNIT, script::LOOK].concat(),
+        &[],
+    );
     let output = command::run(connection, &line, None, command::LIMIT).await?;
     let text = String::from_utf8_lossy(&output.out);
     if !text.contains("that is all") {
@@ -178,6 +192,9 @@ fn read_host(text: &str) -> Host {
             "memory" => host.memory = rest.parse().unwrap_or(0),
             "room" => host.room = rest.parse().unwrap_or(0),
             "lacks" => host.lacks.push(rest.to_owned()),
+            "can-boot" => host.can_boot = true,
+            "boots" => host.boots.push(rest.to_owned()),
+            "opened" => host.opened.extend(rest.parse::<u16>().ok()),
             "server" => host.servers.extend(read_server(rest)),
             _ => {}
         }
@@ -202,14 +219,14 @@ fn read_server(line: &str) -> Option<Minecraft> {
 }
 
 /// The letters that are safe everywhere: in Java, in scripts and in the paths of mods.
-fn folder_name(name: &str) -> String {
+pub(super) fn safe_name(name: &str, otherwise: &str) -> String {
     let safe = |one: char| one.is_ascii_alphanumeric() || matches!(one, '.' | '_' | '-');
     let name: String = (name.chars())
         .map(|one| if safe(one) { one } else { '-' })
         .collect();
     match name.trim_matches(['-', '.']) {
         // The copies of others are in the last one.
-        "" | "backups" => "minecraft".into(),
+        "" | "backups" => otherwise.into(),
         name => name.into(),
     }
 }
@@ -432,8 +449,13 @@ pub(super) enum Release {
 pub(super) const GREG: &str = "TerraFirmaGreg ";
 
 impl Release {
-    pub async fn curse(key: &str, project: u32, game: Option<&str>) -> Result<Self, Failure> {
-        let found = curseforge::pack(key, project, game).await?;
+    pub async fn curse(
+        key: &str,
+        project: u32,
+        game: Option<&str>,
+        file: Option<u32>,
+    ) -> Result<Self, Failure> {
+        let found = curseforge::pack(key, project, game, file).await?;
         Ok(Self::Curse(Box::new(found)))
     }
 
@@ -505,8 +527,10 @@ pub(super) async fn greg_pack(site: &Site<'_>, host: &Host, pack: Remote) -> Res
 async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, Failure> {
     let release = match &order.from {
         From::Plain { .. } => None,
-        From::TerraFirmaGreg => Some(Release::greg(None).await?),
-        From::Pack { project } => Some(Release::curse(site.key, *project, None).await?),
+        From::TerraFirmaGreg { version } => Some(Release::greg(version.as_deref()).await?),
+        From::Pack { project, file } => {
+            Some(Release::curse(site.key, *project, None, *file).await?)
+        }
     };
     let (program, pack) = match (&order.from, release) {
         (_, Some(release)) => unpack(site, host, release).await?,
@@ -530,7 +554,7 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         port,
         pack: pack.name,
         project: match order.from {
-            From::Pack { project } => project,
+            From::Pack { project, .. } => project,
             _ => 0,
         },
         file: pack.file,
@@ -539,7 +563,7 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         other: BTreeMap::new(),
     };
     site.describe(&about, order.memory, &starts).await?;
-    let name = folder_name(&order.name);
+    let name = safe_name(&order.name, "minecraft");
     let lines = site.run("finish", &[&name, &port.to_string()], &[]).await?;
     Ok(Minecraft {
         folder: said(&lines, "place ").ok_or_else(|| Failure::Other(String::new()))?,
@@ -685,6 +709,26 @@ pub async fn switch(connection: &Connection, folder: &str, on: bool) -> Result<(
     Err(Failure::Other(said.trim().to_owned()))
 }
 
+/// Stops one and deletes it with its world. Copies of earlier versions stay.
+pub async fn delete(connection: &Connection, folder: &str) -> Result<(), Failure> {
+    let program = [script::RUNNING, script::DELETE].concat();
+    let line = command::script(&program, &[folder.as_bytes()]);
+    let output = command::run(connection, &line, None, command::LIMIT).await?;
+    if output.status == Some(0) {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.errors);
+    Err(Failure::Other(said.trim().to_owned()))
+}
+
+/// The command for a terminal that shows what the game says and sends it what is typed. Leaving it does
+/// nothing to the game. `off` is the answer to what is typed while the game does not run.
+pub fn console(folder: &str, off: &str) -> Vec<u8> {
+    let program = [script::RUNNING, script::CONSOLE].concat();
+    let arguments = [&program, folder, off].map(str::as_bytes);
+    command::script(script::IN_BASH, &arguments)
+}
+
 /// A file in the folder of the mods.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mod {
@@ -743,12 +787,14 @@ mv -- "$2/$4" "$3/$4""#,
     Err(Failure::Other(said.trim().to_owned()))
 }
 
-/// Adds a mod with everything it needs. Returns the names of the new files, none when it is there
+/// Adds a mod with everything it needs, in the version of this file or in the newest one. Another
+/// version of it that is there is taken out. Returns the names of the new files, none when it is there
 /// already.
 pub async fn add_mod(
     connection: &Connection,
     server: &Minecraft,
     project: u32,
+    file: Option<u32>,
     key: &str,
     progress: &Progress,
 ) -> Result<Vec<String>, Failure> {
@@ -769,15 +815,28 @@ pub async fn add_mod(
     }
     about.mods.retain(|id| files.get(id) != Some(&false));
     let has: HashSet<u32> = about.mods.iter().copied().collect();
-    let found = curseforge::with_needs(key, project, &about.game, about.kind, &has, &names).await?;
+    let (game, kind) = (about.game.clone(), about.kind);
+    let mut found = curseforge::with_needs(key, project, file, &game, kind, &has, &names).await?;
+    found.files.retain(|file| !names.contains(&file.file_name));
     if !found.blocked.is_empty() {
         return Err(Failure::Blocked(found.blocked));
     }
     if found.files.is_empty() {
         return Ok(Vec::new());
     }
+    // Two versions of a mod at once keep the game from starting.
+    let mut other: Vec<String> = Vec::new();
+    if let Some(new) = found.files.iter().find(|file| file.mod_id == project) {
+        let stem = curseforge::stem(&new.file_name);
+        let same = |name: &&String| {
+            about.names.get(*name) == Some(&project) || curseforge::stem(name) == stem
+        };
+        other.extend(names.iter().filter(same).cloned());
+    }
     for file in &found.files {
-        about.mods.push(file.mod_id);
+        if !about.mods.contains(&file.mod_id) {
+            about.mods.push(file.mod_id);
+        }
         about.names.insert(file.file_name.clone(), file.mod_id);
     }
     // They would come back beside the new ones.
@@ -799,7 +858,12 @@ pub async fn add_mod(
     site.begins(Step::Mods, &files);
     let names = files.iter().map(|file| file.name.clone()).collect();
     let added = site
-        .run_with("add", &[&server.folder, &old.join("\n")], &files, &json)
+        .run_with(
+            "add",
+            &[&server.folder, &old.join("\n"), &other.join("\n")],
+            &files,
+            &json,
+        )
         .await;
     if added.is_err() {
         let _ = site.run("drop", &[], &[]).await;
@@ -813,9 +877,9 @@ mod tests {
 
     #[test]
     fn what_the_server_says() {
-        assert_eq!(folder_name("TerraFirmaGreg"), "TerraFirmaGreg");
-        assert_eq!(folder_name(" Mój serwer! "), "M-j-serwer");
-        assert_eq!(folder_name("../.."), "minecraft");
+        assert_eq!(safe_name("TerraFirmaGreg", "minecraft"), "TerraFirmaGreg");
+        assert_eq!(safe_name(" Mój serwer! ", "minecraft"), "M-j-serwer");
+        assert_eq!(safe_name("../..", "minecraft"), "minecraft");
         let host = read_host(
             "Welcome\nprocessor aarch64\nmemory 23988\nroom 9000\nlacks python3\n\
              server on\t/home/a/minecraft/x\t{\"setup\":\"minecraft\",\"name\":\"X\",\"kind\":\"forge\",\"game\":\"1.20.1\",\"new\":1}\n\

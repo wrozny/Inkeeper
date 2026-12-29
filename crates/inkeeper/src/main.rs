@@ -125,6 +125,7 @@ fn connect(app: &App) {
         Some((folder, _)) => folder.into(),
     });
     actions.on_is_folder_name(|name| name.ends_with('/'));
+    actions.on_paths_of(|id| with_shell(|s| s.paths_of(id as u32)).into());
     actions.on_stop_looking(|| with_shell(Shell::stop_looking));
     actions.on_install_tool(|password| with_shell(|s| s.install_tool(password.into())));
     actions.on_use_name(|id, kind, text| with_shell(|s| s.use_name(id as u32, kind, &text)));
@@ -133,6 +134,7 @@ fn connect(app: &App) {
     actions.on_drag_ended(|| with_shell(|s| s.drag_ended()));
     actions.on_answer_drop(|answer, never| with_shell(|s| s.answer_drop(answer, never)));
     actions.on_choose_asking(|asks| with_shell(|s| s.choose_asking(asks)));
+    actions.on_choose_system_files(|shown| with_shell(|s| s.choose_system_files(shown)));
     actions.on_pick_uploads(|id, folders| with_shell(|s| s.pick_uploads(id as u32, folders)));
     #[cfg(windows)]
     actions.on_drag_out({
@@ -162,7 +164,27 @@ fn connect(app: &App) {
 
     actions.on_look_at_setups(|| with_shell(Shell::look_at_setups));
     actions.on_switch_setup(|folder, on| with_shell(|s| s.switch_setup(&folder, on)));
-    actions.on_update_setup(|folder| with_shell(|s| s.update_setup(&folder)));
+    actions.on_open_console(|folder, off| with_shell(|s| s.open_console(&folder, &off)));
+    actions.on_delete_setup(|folder, files| with_shell(|s| s.delete_setup(&folder, files)));
+    actions.on_set_boot(|folder, on| with_shell(|s| s.set_boot(&folder, on)));
+    actions.on_open_ports(|folder| with_shell(|s| s.open_ports(&folder)));
+    actions.on_check_ports(|folder| with_shell(|s| s.check_ports(&folder)));
+    actions.on_put_site(|draft| with_shell(|s| s.put_site(&draft)));
+    actions.on_go_on_with_task(|password| with_shell(|s| s.go_on_with_task(&password)));
+    actions.on_place_of_setup(|folder, all| {
+        let place = slint::Model::iter(&all).position(|one| one.folder == folder);
+        place.map_or(-1, |place| place as i32)
+    });
+    actions.on_forget_task(|| with_shell(Shell::forget_task));
+    actions.on_look_at_options(|folder| with_shell(|s| s.look_at_options(&folder)));
+    actions.on_save_options(|folder, options, restart| {
+        with_shell(|s| s.save_options(&folder, &options, restart))
+    });
+    actions.on_pick_mods(|folder| with_shell(|s| s.pick_mods(&folder)));
+    actions.on_update_setup(|folder, version| with_shell(|s| s.update_setup(&folder, version)));
+    actions.on_find_versions(|project, folder| {
+        with_shell(|s| s.find_versions(project as u32, &folder))
+    });
     actions.on_look_at_mods(|folder| with_shell(|s| s.look_at_mods(&folder)));
     actions.on_find_mods(|text| with_shell(|s| s.find_mods(&text)));
     actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));
@@ -170,12 +192,15 @@ fn connect(app: &App) {
     actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
     actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
     actions.on_create_setup(|draft| with_shell(|s| s.create_setup(draft)));
-    actions.on_add_mod(|folder, project, name| {
-        with_shell(|s| s.add_mod(&folder, project as u32, name.into()))
+    actions.on_add_mod(|folder, project, version, name| {
+        with_shell(|s| s.add_mod(&folder, project as u32, version, name.into()))
     });
     actions.on_save_key(|key| with_shell(|s| s.save_key(&key)));
     actions.on_forget_key(|| with_shell(Shell::forget_key));
 
+    actions.on_look_at_grant(|id| with_shell(|s| s.look_at_grant(id as u32)));
+    actions.on_look_at_setup_grant(|folder| with_shell(|s| s.look_at_setup_grant(&folder)));
+    actions.on_set_grant(|id, path, level| with_shell(|s| s.set_grant(id as u32, &path, level)));
     actions.on_look_for_agents(|| with_shell(|s| s.look_for_agents()));
     actions.on_choose_access(|id, place| with_shell(|s| s.choose_access(id as u32, place)));
 

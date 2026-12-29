@@ -63,15 +63,17 @@ pub enum Job {
         order: Order,
         key: Option<String>,
     },
-    /// To the newest version of its modpack.
+    /// To this version of its modpack, or to the newest.
     Update {
         to: Box<Minecraft>,
+        version: Option<String>,
         key: Option<String>,
     },
     /// The name is that of the project.
     AddMod {
         to: Box<Minecraft>,
         project: u32,
+        file: Option<u32>,
         name: String,
         key: String,
     },

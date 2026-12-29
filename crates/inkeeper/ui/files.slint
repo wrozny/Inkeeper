@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Heading, Icon, IconButton, Label, Muted, Prose, TextButton } from "controls.slint";
+import { Clipboard, Heading, Icon, IconButton, Label, Muted, Prose, TextButton } from "controls.slint";
 import { WideMenu, MenuCard, MenuItem, MenuSeparator, OpenMenu } from "menu.slint";
 import { State, Actions, FileKind, FileMove, FileRow, NameKind, WorkKind } from "state.slint";
 
@@ -27,7 +27,7 @@ export global SetupStep {
 }
 
 // What takes the focus has to wait until the menu is gone, because the menu gives it back.
-export enum AfterMenu { nothing, remove, terminal, new-file, new-folder, rename, unpack }
+export enum AfterMenu { nothing, access, remove, terminal, new-file, new-folder, rename, unpack }
 
 component FileLine inherits Rectangle {
     in property <FileRow> file;
@@ -314,14 +314,15 @@ export component FilesPane inherits Rectangle {
     }
     property <FileRow> menu-file;
     function open-menu(file: FileRow, x: length, y: length) {
-        // Nothing to offer means no menu.
-        if file.can-download || file.kind == FileKind.folder {
+        // A note has nothing to offer.
+        if file.id != 0 {
             root.menu-file = file;
             root.menu-x = x - root.absolute-position.x;
             root.menu-y = y - root.absolute-position.y;
             menu.show();
         }
     }
+    clipboard := Clipboard { }
     menu := WideMenu {
         x: self.place;
         y: root.menu-y;
@@ -341,7 +342,8 @@ export component FilesPane inherits Rectangle {
         // How many rows come before each group.
         property <int> download-row: self.edit ? 1 : 0;
         property <int> folder-row: self.opener + (self.packs ? 1 : 0);
-        property <int> rename-row: self.folder-row + (self.folder ? 5 : 0);
+        property <int> path-row: self.folder-row + (self.folder ? 6 : 0);
+        property <int> rename-row: self.path-row + 1;
         property <int> remove-row: self.rename-row + (self.rename ? 1 : 0);
         rows: self.remove-row + (self.remove ? 1 : 0);
         opener: self.download-row + (self.download ? 1 : 0);
@@ -399,7 +401,19 @@ export component FilesPane inherits Rectangle {
                 icon: @image-url("icons/terminal.svg");
                 chosen => { root.after-menu = AfterMenu.terminal; }
             }
-            if menu.remove: MenuSeparator { }
+            if menu.folder: MenuItem {
+                index: menu.folder-row + 5;
+                label: @tr("Access for agents…");
+                icon: @image-url("icons/agent.svg");
+                chosen => { root.after-menu = AfterMenu.access; }
+            }
+            if menu.path-row > 0: MenuSeparator { }
+            MenuItem {
+                index: menu.path-row;
+                label: menu.several ? @tr("Copy paths") : @tr("Copy path");
+                icon: @image-url("icons/copy.svg");
+                chosen => { clipboard.put(Actions.paths-of(root.menu-file.id)); }
+            }
             if menu.rename: MenuItem {
                 index: menu.rename-row;
                 label: @tr("Rename…");

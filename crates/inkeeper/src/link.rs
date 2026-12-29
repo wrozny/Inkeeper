@@ -18,7 +18,7 @@ use inkeeper_core::{
     setups::{minecraft, update},
     terminal::{self, Input, Size},
     tools,
-    transfer::{self, Progress, download},
+    transfer::{self, Links, Progress, download},
     upload,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -246,19 +246,19 @@ impl Link {
         });
     }
 
-    /// Runs a shell. `output` is called on another thread, `ended` on that of the window.
+    /// Runs a shell, or this command. `output` is called on another thread, `ended` on that of the window.
     pub fn run_terminal(
         &self,
         connection: Arc<Connection>,
         size: Size,
-        folder: Option<Vec<u8>>,
+        command: Option<Vec<u8>>,
         input: UnboundedReceiver<Input>,
         output: impl Fn(&[u8]) + Send + Sync + 'static,
         ended: impl FnOnce() + Send + 'static,
     ) {
         self.runtime.spawn(async move {
             // How it ended does not matter: whatever the shell has to say is on the screen.
-            let _ = terminal::run(&connection, size, folder.as_deref(), input, output).await;
+            let _ = terminal::run(&connection, size, command.as_deref(), input, output).await;
             let _ = slint::invoke_from_event_loop(ended);
         });
     }
@@ -316,14 +316,24 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             let made = minecraft::install(connection, &order, key.as_deref(), progress);
             return Outcome::SetUp(made.await);
         }
-        Job::Update { to, key } => {
-            let updated = update::update(connection, &to, key.as_deref(), progress);
+        Job::Update { to, version, key } => {
+            let updated = update::update(
+                connection,
+                &to,
+                version.as_deref(),
+                key.as_deref(),
+                progress,
+            );
             return Outcome::Updated(updated.await);
         }
         Job::AddMod {
-            to, project, key, ..
+            to,
+            project,
+            file,
+            key,
+            ..
         } => {
-            let added = minecraft::add_mod(connection, &to, project, &key, progress);
+            let added = minecraft::add_mod(connection, &to, project, file, &key, progress);
             return Outcome::ModAdded(added.await);
         }
         _ => {}
@@ -341,7 +351,7 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
                 if zip {
                     download_zip(connection, &files, &path, &entry, &to, progress).await
                 } else {
-                    download(&files, &path, &entry, &to, progress).await
+                    download(&files, &path, &entry, &to, Links::Files, progress).await
                 }
             }
             Err(problem) => Err(problem.into()),

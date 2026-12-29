@@ -1,7 +1,10 @@
 //! Asks the services that know which versions there are. What is large is fetched by the server itself.
 
 use serde::de::DeserializeOwned;
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -35,7 +38,14 @@ pub(crate) fn encode(text: &str) -> String {
 }
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    #[expect(
+        deprecated,
+        reason = "small, and no secret here has to last for decades"
+    )]
+    let ring = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(ring);
     ureq::Agent::config_builder()
+        .tls_config(tls.build())
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)

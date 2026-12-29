@@ -332,6 +332,52 @@ pub async fn java(major: u32, processor: &str, musl: bool) -> Result<Option<Remo
     }))
 }
 
+/// A version of a modpack or a mod that can be chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    /// The tag of a release, or the number of a file on CurseForge.
+    pub id: String,
+    pub name: String,
+    /// Its makers call it finished, not a beta.
+    pub finished: bool,
+}
+
+/// The place of the one to take when nobody chooses: the newest that is finished, if there is any.
+pub fn best(versions: &[Version]) -> usize {
+    let place = versions.iter().position(|one| one.finished);
+    place.unwrap_or(0)
+}
+
+const GREG: &str = "https://api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases";
+
+/// The versions of TerraFirmaGreg that have a server pack, the newest first.
+pub async fn versions_of_greg() -> Result<Vec<Version>, Failure> {
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        draft: bool,
+        assets: Vec<Asset>,
+    }
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+    }
+    let releases: Vec<Release> = web::json(&format!("{GREG}?per_page=100"), None).await?;
+    let usable = releases.into_iter().filter(|release| {
+        let has = |ending: &str| release.assets.iter().any(|one| one.name.ends_with(ending));
+        !release.draft && has("-serverpack.zip") && has("-docker.yml")
+    });
+    let versions = usable.map(|release| Version {
+        id: release.tag_name.clone(),
+        name: release.tag_name,
+        finished: !release.prerelease,
+    });
+    Ok(versions.collect())
+}
+
 /// The server pack of TerraFirmaGreg, which its makers offer to everybody.
 #[derive(Clone, Debug)]
 pub struct Greg {
@@ -357,8 +403,7 @@ pub async fn terrafirmagreg(version: Option<&str>) -> Result<Greg, Failure> {
         digest: Option<String>,
     }
     let which = version.map_or("latest".into(), |tag| format!("tags/{}", web::encode(tag)));
-    let url =
-        format!("https://api.github.com/repos/TerraFirmaGreg-Team/Modpack-Modern/releases/{which}");
+    let url = format!("{GREG}/{which}");
     let release: Release = web::json(&url, None).await?;
     let find = |ending: &str| release.assets.iter().find(|one| one.name.ends_with(ending));
     let pack = find("-serverpack.zip").ok_or(Failure::Missing)?;

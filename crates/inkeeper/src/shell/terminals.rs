@@ -8,21 +8,34 @@ use crate::{
     toasts::first_lines,
     with_shell,
 };
-use inkeeper_core::terminal::{self, Size};
-use slint::{ComponentHandle, Global, Model, ModelRc, VecModel};
+use inkeeper_core::{
+    setups::minecraft,
+    terminal::{self, Size},
+};
+use slint::{ComponentHandle, Global, Model, ModelRc, Timer, VecModel};
 use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// About thirty in a second.
+const BETWEEN_PICTURES: Duration = Duration::from_millis(33);
 
 struct Terminal {
     id: i32,
     screen: Arc<Mutex<Screen>>,
     ended: bool,
+    /// The service whose console this is.
+    service: Option<Service>,
+}
+
+struct Service {
+    folder: String,
+    name: String,
 }
 
 pub struct Terminals {
@@ -35,6 +48,7 @@ pub struct Terminals {
     lines: Rc<VecModel<crate::TerminalLine>>,
     /// What the lines were made of, to change only those that differ.
     drawn: Vec<Vec<crate::TerminalRun>>,
+    drawn_at: Option<Instant>,
 }
 
 impl Default for Terminals {
@@ -51,6 +65,7 @@ impl Default for Terminals {
             paste: String::new(),
             lines: Rc::default(),
             drawn: Vec::new(),
+            drawn_at: None,
         }
     }
 }
@@ -72,14 +87,52 @@ impl Shell {
 
     /// Starts one more, in the folder of this file or in the home folder.
     pub fn new_terminal(&mut self, id: u32) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let folder = self
+        let command = self
             .tree
             .folder_of(id)
             .and_then(|folder| self.tree.file(folder))
-            .map(|(path, _)| path);
+            .map(|(path, _)| terminal::in_folder(&path));
+        self.start_terminal(command, None);
+    }
+
+    /// Shows the console of a service, the one that is open already if there is one.
+    pub fn open_console(&mut self, folder: &str, off: &str) {
+        let is_it = |one: &&Terminal| {
+            let service = one.service.as_ref();
+            !one.ended && service.is_some_and(|service| service.folder == folder)
+        };
+        if let Some(id) = self.terminals.list.iter().find(is_it).map(|one| one.id) {
+            return self.open_terminal(id);
+        }
+        let Some(setup) = self.setup(folder) else {
+            return;
+        };
+        let service = Service {
+            folder: folder.to_owned(),
+            name: setup.about.name.clone(),
+        };
+        self.start_terminal(Some(minecraft::console(folder, off)), Some(service));
+    }
+
+    /// Closes the console of a service that is to be deleted.
+    pub(super) fn close_console(&mut self, folder: &str) {
+        let is_it = |one: &&Terminal| one.service.as_ref().is_some_and(|one| one.folder == folder);
+        let consoles: Vec<_> = self
+            .terminals
+            .list
+            .iter()
+            .filter(is_it)
+            .map(|one| one.id)
+            .collect();
+        for id in consoles {
+            self.close_terminal(id);
+        }
+    }
+
+    fn start_terminal(&mut self, command: Option<Vec<u8>>, service: Option<Service>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
         let (input, received) = tokio::sync::mpsc::unbounded_channel();
         let size = self.terminals.size;
         let screen = Arc::new(Mutex::new(Screen::new(size, input)));
@@ -89,22 +142,37 @@ impl Shell {
             id,
             screen: screen.clone(),
             ended: false,
+            service,
         });
         self.terminals.current = id;
         // However much comes at once, the window draws only the last state of it.
         let waiting = Arc::new(AtomicBool::new(false));
+        // The screen has the way to the input of the shell. Only the tab may keep it, or else the shell
+        // would never notice that the tab is closed.
+        let screen = Arc::downgrade(&screen);
         let output = move |bytes: &[u8]| {
+            let Some(screen) = screen.upgrade() else {
+                return;
+            };
             screen.lock().unwrap().feed(bytes);
             if !waiting.swap(true, Ordering::AcqRel) {
                 let waiting = waiting.clone();
                 let _ = slint::invoke_from_event_loop(move || {
-                    waiting.store(false, Ordering::Release);
-                    with_shell(|shell| shell.terminal_changed(id));
+                    let draw = move || {
+                        waiting.store(false, Ordering::Release);
+                        with_shell(|shell| shell.terminal_changed(id));
+                    };
+                    let pause = with_shell(|shell| shell.pause_before_drawing());
+                    if pause.is_zero() {
+                        draw();
+                    } else {
+                        Timer::single_shot(pause, draw);
+                    }
                 });
             }
         };
         self.link
-            .run_terminal(connection, size, folder, received, output, move || {
+            .run_terminal(connection, size, command, received, output, move || {
                 with_shell(|shell| shell.terminal_ended(id))
             });
         self.show_terminals();
@@ -120,6 +188,10 @@ impl Shell {
     /// Closes it, but asks before if that ends a program.
     pub fn leave_terminal(&mut self, id: i32) {
         let list = &self.terminals.list;
+        // The service goes on without its console.
+        if list.iter().any(|one| one.id == id && one.service.is_some()) {
+            return self.close_terminal(id);
+        }
         let running = |terminal: &&Terminal| !terminal.ended;
         let place = list.iter().filter(running).position(|one| one.id == id);
         let (Some(place), Some(connection)) = (place, self.connection.clone()) else {
@@ -194,7 +266,17 @@ impl Shell {
         self.show_terminals();
     }
 
+    /// A key is answered at once, but a program that writes without end is not drawn more often than
+    /// anybody can see.
+    fn pause_before_drawing(&self) -> Duration {
+        let last = self.terminals.drawn_at;
+        last.map_or(Duration::ZERO, |last| {
+            BETWEEN_PICTURES.saturating_sub(last.elapsed())
+        })
+    }
+
     fn terminal_changed(&mut self, id: i32) {
+        self.terminals.drawn_at = Some(Instant::now());
         if id == self.terminals.current {
             self.draw_terminal();
         }
@@ -304,7 +386,10 @@ impl Shell {
             .iter()
             .map(|terminal| TerminalTab {
                 id: terminal.id,
-                title: terminal.screen.lock().unwrap().title().into(),
+                title: match &terminal.service {
+                    Some(service) => (&service.name).into(),
+                    None => terminal.screen.lock().unwrap().title().into(),
+                },
                 ended: terminal.ended,
             })
             .collect();

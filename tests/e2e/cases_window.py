@@ -72,8 +72,8 @@ def window_settings_by_keyboard(env):
     window.key(window.DOWN)
     window.key(window.RETURN)
     window.shows("Settings", "Groupbox")
-    # Close, the four tabs, then the language.
-    for _ in range(6):
+    # Close, the five tabs, then the language.
+    for _ in range(7):
         window.key(window.TAB)
     window.key(window.RETURN)
     window.shows("Polski", "Button")
@@ -327,8 +327,12 @@ def window_unreadable_servers(env):
     assert len(list(env.home.glob("servers.unreadable-*.json"))) == 1
 
 
-def with_files(env, delay=0, picks="", backend="headless-software", **variables):
-    """A window that is connected to a server whose files the scenario has prepared."""
+def with_files(env, delay=0, picks="", backend="headless-software", system=False, **variables):
+    """A window that is connected to a server whose files the scenario has prepared. With `system` the
+    user has allowed system files before."""
+    if system:
+        env.home.mkdir(exist_ok=True)
+        (env.home / "settings.json").write_text(json.dumps({"system_files": True}), encoding="utf-8")
     user_key, host_key, port = env.key("id_ed25519"), env.host_key(), free_port()
     server = env.server(port, host_key, user_key, delay)
     window = env.window(INKEEPER_PICKS=picks, SLINT_BACKEND=backend, **variables)
@@ -356,7 +360,7 @@ def window_files(env):
     (env.files / "%BF.txt").write_text("")
     (env.files / "loop.@link").write_text("/home/ubuntu")
     (env.path / "server" / "etc").mkdir()
-    window, _, _ = with_files(env)
+    window, _, _ = with_files(env, system=True)
     window.shows("zażółć.txt", "ListItem")
     window.shows("\ufffd.txt", "ListItem")
     window.click("empty", "ListItem")
@@ -512,7 +516,7 @@ def window_download(env):
     (env.files / "site" / "deep").mkdir(parents=True)
     (env.files / "site" / "deep" / "data.bin").write_bytes(content)
     (env.files / "site" / "locked").write_text("")
-    window, _, _ = with_files(env)
+    window, _, _ = with_files(env, system=True)
     here = env.path / "Downloads"
     download(window, "data.bin")
     window.shows("Downloaded")
@@ -583,7 +587,7 @@ def window_remove(env):
     (env.files / "mixed" / "free.txt").write_text("")
     (env.files / "mixed" / "deep").mkdir()
     (env.files / "mixed" / "deep" / "locked too.txt").write_text("")
-    window, _, _ = with_files(env)
+    window, _, _ = with_files(env, system=True)
     menu(window, "old", "Delete…")
     asks = window.inside("Delete this folder?")
     assert asks.value("Path") == "/home/ubuntu/old"
@@ -663,6 +667,34 @@ def tool(env, name, script):
     (folder / name).write_text(f"#!/bin/sh\n{script}\n", newline="\n")
     (folder / name).chmod(0o755)
     return folder / name
+
+
+@case
+def window_copy_path(env):
+    """The menu of a file, of a folder and of the whole server copies the path, for several one on each
+    line. It is pasted as it is, spaces included."""
+    (env.files / "my site").mkdir()
+    (env.files / "a.txt").write_text("")
+    window, _, _ = with_files(env, system=True)
+    pasted = content("a.txt")
+    menu(window, "a.txt", "Edit")
+    window.shows(pasted, "TextInput")
+
+    def copied(name, choice="Copy path"):
+        menu(window, name, choice)
+        window.click(pasted, "TextInput")
+        window.shortcut("a")
+        window.shortcut("v")
+        return window.value(pasted, "TextInput")
+
+    assert copied("a.txt") == "/home/ubuntu/a.txt"
+    assert copied("my site") == "/home/ubuntu/my site"
+    assert copied("/") == "/"
+    window.click("my site", "ListItem")
+    window.key(window.SHIFT, "Press")
+    window.key(window.DOWN)
+    window.key(window.SHIFT, "Release")
+    assert copied("a.txt", "Copy paths").splitlines() == ["/home/ubuntu/my site", "/home/ubuntu/a.txt"]
 
 
 @case
@@ -1109,10 +1141,21 @@ def window_editor_admin(env):
     (tools / "sudo").write_text(SUDO, newline="\n")
     (tools / "sudo").chmod(0o755)
     window, _, _ = with_files(env)
+    window.shows("nginx.conf", "ListItem")
+    assert not window.all("/", "ListItem"), "the system is hidden until it is allowed"
     menu(window, "nginx.conf", "Edit")
     window.shows(content("nginx.conf"), "TextInput")
     window.key("x")
     window.shortcut("s")
+    window.shows("Not saved: your user may not write to this file. Settings > Danger zone allows saving as administrator.", "Groupbox")
+    assert not window.all("Save as administrator")
+
+    allow = "Show system files and allow changing them"
+    settings = open_settings(window, "127.0.0.1")
+    settings.click("Danger zone", "Tab")
+    settings.click(allow, "Checkbox")
+    window.key(window.ESCAPE)
+    window.shows("/", "ListItem")
     window.click("Save as administrator")
     window.type("Password on the server", "wrong")
     window.key(window.RETURN)
@@ -1123,6 +1166,13 @@ def window_editor_admin(env):
     window.hides("Not saved")
     for path in env.home.rglob("*"):
         assert not path.is_file() or b"sesame" not in path.read_bytes(), path
+
+    settings = open_settings(window, "127.0.0.1")
+    settings.click("Danger zone", "Tab")
+    settings.click(allow, "Checkbox")
+    window.key(window.ESCAPE)
+    window.hides("/", "ListItem")
+    window.shows("nginx.conf", "ListItem")
 
 
 def says(window, text):
@@ -1212,10 +1262,13 @@ def window_terminal(env):
     says(window, "welcome " + window.value("Terminal", "TextInput"))
     enter(window, "echo second")
     says(window, "second")
+    enter(window, "trap 'echo > ended' EXIT")
     window.click("Terminal 1", "Tab")
     says(window, "42")
     window.click("Close Terminal 2")
     window.hides("Terminal 2", "Tab")
+    # Nothing of it goes on at the server.
+    window.wait(lambda: (env.files / "ended").exists())
 
     window.shortcut("`")
     window.hides("Terminal", "TextInput")

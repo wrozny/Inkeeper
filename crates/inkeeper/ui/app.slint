@@ -11,6 +11,7 @@ import { Label } from "controls.slint";
 import { Editor, UnsavedDialog } from "editor.slint";
 import { LeaveTerminalDialog, PasteDialog, TerminalPanel } from "terminal.slint";
 import { SetupsDialog } from "setups.slint";
+import { AccessDialog } from "access.slint";
 import { Toasts } from "toasts.slint";
 
 export { State, Actions, Theme }
@@ -213,6 +214,9 @@ export component App inherits Window {
                         if what == AfterMenu.remove {
                             root.asked = file;
                             remove-file.show();
+                        } else if what == AfterMenu.access {
+                            Actions.look-at-grant(file.id);
+                            access.show();
                         } else if what == AfterMenu.terminal {
                             root.terminal-open = true;
                             Actions.new-terminal(file.id);
@@ -348,6 +352,10 @@ export component App inherits Window {
             root.settings-tab = 3;
             settings.show();
         }
+        open-console => {
+            self.close();
+            root.show-terminal();
+        }
     }
 
     server := ServerDialog {
@@ -374,6 +382,10 @@ export component App inherits Window {
         kind: root.name-kind;
         file: root.asked;
         folder: Actions.folder-of(State.file.path);
+    }
+    access := AccessDialog {
+        width: root.width;
+        height: root.height;
     }
     drop := DropDialog {
         width: root.width;

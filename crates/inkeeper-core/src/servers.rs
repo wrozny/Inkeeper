@@ -1,6 +1,9 @@
 //! The servers the user has defined. No secrets: of a private key only the path is stored.
 
-use crate::home::{self, Loaded};
+use crate::{
+    grants::Grant,
+    home::{self, Loaded},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 
@@ -10,6 +13,8 @@ use std::{collections::BTreeMap, io, path::PathBuf};
 pub enum Access {
     #[default]
     None,
+    /// Only what the folders in `Server::agent_folders` allow.
+    Folders,
     /// Look at files and download them.
     Read,
     /// Everything the user of the server may do.
@@ -21,6 +26,7 @@ impl<'a> Deserialize<'a> for Access {
     fn deserialize<D: serde::Deserializer<'a>>(from: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(from)?;
         Ok(match value.as_str() {
+            Some("folders") => Self::Folders,
             Some("read") => Self::Read,
             Some("full") => Self::Full,
             _ => Self::None,
@@ -38,6 +44,9 @@ pub struct Server {
     pub key: PathBuf,
     #[serde(default)]
     pub agents: Access,
+    /// They stay when the user allows more or nothing, to be there again afterwards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_folders: Vec<Grant>,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
@@ -89,6 +98,7 @@ impl Servers {
         if let Some(old) = self.servers.iter_mut().find(|old| old.id == server.id) {
             server.other = std::mem::take(&mut old.other);
             server.agents = old.agents;
+            server.agent_folders = std::mem::take(&mut old.agent_folders);
             *old = server;
             return old.id;
         }
