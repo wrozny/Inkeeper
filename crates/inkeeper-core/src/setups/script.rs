@@ -361,6 +361,14 @@ def merge(old, new, listed, leave, drop):
 "#;
 
 /// Functions of the scripts that stay, which are also used to look after a server from here.
+/// Whether a program of the server listens on this port. Needs `has`.
+pub(super) const LISTENS: &str = r#"
+listens() {
+  if has ss; then [ -n "$(ss -ltn "sport = :$1" 2>/dev/null | sed 1d)" ]
+  else grep -qi ":$(printf %04X "$1") [0-9A-F]*:0000 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; fi
+}
+"#;
+
 pub(super) const RUNNING: &str = r#"
 # Whether the game runs in this folder. The number alone could belong to another program by now.
 running() {

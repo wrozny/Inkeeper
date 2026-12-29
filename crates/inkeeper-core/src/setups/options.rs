@@ -1,7 +1,10 @@
 //! What the user can set for a Minecraft that is there. The memory is in its `start.sh`, all the rest in
-//! `server.properties`. Whatever else is in these files stays as it is.
+//! `server.properties`, and the port in `inkeeper.json` as well. Whatever else is in these files stays as it is.
 
-use super::minecraft::Failure;
+use super::{
+    minecraft::{Failure, PORT},
+    script,
+};
 use crate::{command, connection::Connection};
 
 /// As the game has them in `server.properties`, by their number in old versions.
@@ -11,6 +14,7 @@ const DIFFICULTIES: [&str; 4] = ["peaceful", "easy", "normal", "hard"];
 pub struct Options {
     /// In megabytes, None when the script does not have it where Inkeeper writes it.
     pub memory: Option<u32>,
+    pub port: u16,
     pub players: u32,
     /// What players see in their list of servers.
     pub message: String,
@@ -27,6 +31,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             memory: None,
+            port: PORT,
             players: 20,
             message: "A Minecraft Server".into(),
             difficulty: 1,
@@ -43,6 +48,19 @@ echo "that is all"
 [ ! -f server.properties ] || cat server.properties
 "#;
 
+/// Runs before `WRITE`, after `LISTENS`, when there is a new port. Ends with 93 when it is taken, also by a
+/// service that is off now.
+const CHECK: &str = r#"
+has() { command -v "$1" >/dev/null 2>&1; }
+if [ "$5" = new ]; then
+  listens "$4" && exit 93
+  for file in "$HOME"/minecraft/*/inkeeper.json "$HOME"/websites/*/inkeeper.json; do
+    [ -f "$file" ] && ! [ "$file" -ef "$1/inkeeper.json" ] || continue
+    grep -Eq "\"port\": *$4([^0-9]|\$)" "$file" && exit 93
+  done
+fi
+"#;
+
 /// The new properties come over the input. The script is written in place, so it keeps its rights.
 const WRITE: &str = r#"
 cd "$1" || exit 1
@@ -52,7 +70,8 @@ if [ -n "$2" ]; then
     [ -s .start.new ] && cat .start.new > start.sh || exit 1
   rm -f .start.new
 fi
-mv .properties.new server.properties
+sed "s/\"port\": *[0-9][0-9]*/\"port\":$4/" inkeeper.json > .inkeeper.new && [ -s .inkeeper.new ] &&
+  mv .inkeeper.new inkeeper.json && mv .properties.new server.properties
 "#;
 
 pub async fn read(connection: &Connection, folder: &str) -> Result<Options, Failure> {
@@ -69,10 +88,17 @@ pub async fn write(connection: &Connection, folder: &str, new: &Options) -> Resu
     let memory = memory.filter(|_| old.memory.is_some());
     let memory = memory.map(|size| size.to_string()).unwrap_or_default();
     let length = properties.len().to_string();
-    let line = command::script(WRITE, &[folder, &memory, &length].map(str::as_bytes));
+    let port = new.port.to_string();
+    let is_new = if new.port == old.port { "" } else { "new" };
+    let line = command::script(
+        &[script::LISTENS, CHECK, WRITE].concat(),
+        &[folder, &memory, &length, &port, is_new].map(str::as_bytes),
+    );
     let output = command::run(connection, &line, Some(&properties), command::LIMIT).await?;
-    if output.status == Some(0) {
-        return Ok(());
+    match output.status {
+        Some(0) => return Ok(()),
+        Some(93) => return Err(Failure::PortTaken),
+        _ => {}
     }
     let said = String::from_utf8_lossy(&output.errors);
     Err(Failure::Other(said.trim().to_owned()))
@@ -125,6 +151,7 @@ fn understood(memory: Option<u32>, properties: &[u8]) -> Options {
         let value = unescaped(value);
         let word = value.trim();
         match name {
+            b"server-port" => options.port = word.parse().unwrap_or(options.port),
             b"max-players" => options.players = word.parse().unwrap_or(options.players),
             b"motd" => options.message = value,
             b"difficulty" => {
@@ -156,6 +183,9 @@ fn changed(properties: &[u8], old: &Options, new: &Options) -> Vec<u8> {
             None => lines.push(line),
         }
     };
+    if old.port != new.port {
+        set("server-port", new.port.to_string());
+    }
     if old.players != new.players {
         set("max-players", new.players.to_string());
     }
@@ -250,6 +280,7 @@ mod tests {
         );
         assert_eq!(changed(before, &old, &old), before);
         let new = Options {
+            port: 25570,
             players: 8,
             message: " Zażółć \\ 🎮".into(),
             difficulty: 3,
@@ -264,7 +295,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(
-            "\nlevel-type=tfc\\:overworld\nmax-players=8\ndifficulty=3\nwhite-list=true\n"
+            "\nlevel-type=tfc\\:overworld\nmax-players=8\ndifficulty=3\nserver-port=25570\nwhite-list=true\n"
         ));
         // A new server has none of them yet.
         let hard = Options {

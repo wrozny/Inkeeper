@@ -28,6 +28,8 @@ pub enum Task {
     Open {
         folder: String,
         ports: Vec<u16>,
+        /// Were opened from here, and no service uses them any more.
+        close: Vec<u16>,
     },
     Put {
         folder: String,
@@ -103,7 +105,12 @@ async fn perform(
             on,
             running,
         } => machine::boot(connection, folder, *on, *running, password).await?,
-        Task::Open { ports, .. } => return Ok(machine::open(connection, ports, password).await?),
+        Task::Open { ports, close, .. } => {
+            let opened = machine::open(connection, ports, password).await?;
+            let close = &machine::opened(connection, close).await?;
+            machine::close(connection, close, password).await?;
+            return Ok(opened);
+        }
         Task::Put { folder, about } => {
             website::put(connection, folder, about.clone(), password).await?;
         }
@@ -276,8 +283,19 @@ impl Shell {
             self.start_task(Task::Open {
                 folder: folder.to_owned(),
                 ports,
+                close: self.left_open(),
             });
         }
+    }
+
+    /// Ports that were opened from here for a service that has another one now. Those of websites stay
+    /// as long as there are any.
+    fn left_open(&self) -> Vec<u16> {
+        let games = self.setups.host.servers.iter().map(|one| one.about.port);
+        let used: Vec<u16> = games.chain([80, 443]).collect();
+        let mut left = self.setups.host.opened.clone();
+        left.retain(|port| !used.contains(port));
+        left
     }
 
     pub fn check_ports(&mut self, folder: &str) {
@@ -356,6 +374,8 @@ impl Shell {
         let folder = row.folder.as_str();
         let ports: Vec<String> = self.ports_of(folder).iter().map(u16::to_string).collect();
         row.ports = ports.join(", ").into();
+        let left: Vec<String> = self.left_open().iter().map(u16::to_string).collect();
+        row.left_open = left.join(", ").into();
         row.can_boot = self.setups.host.can_boot;
         row.boots = self.setups.host.boots.iter().any(|one| one == folder);
         if let Some(reached) = self.setups.reached.get(folder) {
@@ -469,6 +489,7 @@ impl Shell {
             // Both go, also the one it has not used any more.
             close = vec![80, 443];
         }
+        close.extend(self.left_open());
         close.retain(|port| !used.contains(port));
         // It works in the folder that is about to go.
         self.close_console(folder);

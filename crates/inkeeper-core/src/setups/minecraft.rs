@@ -18,7 +18,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const PORT: u16 = 25565;
+pub(super) const PORT: u16 = 25565;
 
 /// What the user wants.
 #[derive(Clone, Debug)]
@@ -78,6 +78,8 @@ pub enum Failure {
     /// The server could not download something. With what it was.
     Download(String),
     DiskFull,
+    /// Another service or program of the server uses this port.
+    PortTaken,
     Other(String),
     Gone(String),
 }

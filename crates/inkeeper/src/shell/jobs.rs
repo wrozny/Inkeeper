@@ -443,6 +443,8 @@ fn not_set_up(failure: NotSetUp, name: String) -> Message {
         NotSetUp::NoVersion => (ToastKind::SetupNoVersion, name),
         NotSetUp::Blocked(names) => (ToastKind::SetupBlocked, names.join("\n")),
         NotSetUp::DiskFull => (ToastKind::SetupFull, name),
+        // Only the options can end with this one.
+        NotSetUp::PortTaken => (ToastKind::SetupFailed, name),
         NotSetUp::Download(reason) => (ToastKind::SetupDownload, with_reason(&name, &reason)),
         NotSetUp::Other(reason) | NotSetUp::ToolMissing(reason) | NotSetUp::Gone(reason) => {
             (ToastKind::SetupFailed, with_reason(&name, &reason))

@@ -285,6 +285,17 @@ def setups_options(env):
     window.type("Most players at once", "0")
     window.wait(lambda: not window.all("Save", "Button")[0].get("accessibleEnabled"))
     window.type("Most players at once", "7")
+    # The port of another service, that of a program and one for administrators only.
+    tool(env, "ss", 'echo State; case "$*" in *:25571) echo LISTEN ;; esac')
+    window.type("Port", "80")
+    window.shows("1024 to 65535")
+    for taken in ("25566", "25571"):
+        window.type("Port", taken)
+        window.wait(lambda: not window.all("Save", "Button")[0].get("accessibleEnabled"))
+        window.click("Save and restart")
+        window.shows("Already in use")
+    assert json.loads((place / "inkeeper.json").read_text())["port"] == 25565
+    window.type("Port", "25570")
     window.type("Text in the list of servers", "Zażółć")
     window.choose("Memory", "2 GB")
     window.choose("Difficulty", "Hard")
@@ -295,8 +306,10 @@ def setups_options(env):
     window.wait(lambda: state() == "Running", 20)
     settings = (place / "server.properties").read_text()
     for line in ("max-players=7", "motd=Za\\u017c\\u00f3\\u0142\\u0107", "difficulty=hard", "white-list=true",
-                 "level-type=tfc\\:overworld", "server-port=25565"):
+                 "level-type=tfc\\:overworld", "server-port=25570"):
         assert line + "\n" in settings, settings
+    assert json.loads((place / "inkeeper.json").read_text())["port"] == 25570
+    window.wait(lambda: window.value("Address for players", "TextInput").endswith(":25570"))
     assert "view-distance" not in settings
     window.click("Options")
     window.wait(lambda: window.value("Most players at once", "TextInput") == "7")
@@ -786,6 +799,23 @@ def setups_machine(env):
     with socket.create_server(("127.0.0.1", port)):
         window.click("Check again")
         window.shows(f"Others get through to it (port {port}).")
+
+    # With another port the firewall gets a new rule, and the old one goes.
+    window.click("General", "Tab")
+    window.type("Port", str(new := free_port()))
+    window.click("Save and restart")
+    window.wait(lambda: json.loads((place / "inkeeper.json").read_text())["port"] == new, 20)
+    window.shows("not reachable from outside", "Text")
+    window.click("Options")
+    window.click("Start and port", "Tab")
+    window.click("Open port…")
+    window.shows(f"It also closes what no service uses any more (port {port}).")
+    window.click("Open port")
+    window.type("Password on the server", "sesame")
+    window.key(window.RETURN)
+    rule = rule.replace(str(port), str(new))
+    window.wait(lambda: kept.read_text() == RULES.replace("-A INPUT", rule + "-A INPUT", 1), 20)
+    window.wait(lambda: window.all("Open port…", "Button"), 20)
 
     window.click("Danger zone", "Tab")
     window.click("Delete service…")

@@ -119,6 +119,10 @@ export component Machine inherits VerticalLayout {
         text: @tr("Inkeeper adds a rule to the firewall of the server that lets everybody in at port {}, as administrator (sudo). It stays after a restart and goes when you delete the service.", root.setup.ports);
         wrap: word-wrap;
     }
+    if root.asks && !root.waits && root.setup.left-open != "": Label {
+        text: @tr("It also closes what no service uses any more (port {}).", root.setup.left-open);
+        wrap: word-wrap;
+    }
     if root.setup.reach == Reach.blocked && !root.waits: HorizontalLayout {
         alignment: start;
         spacing: 8px;

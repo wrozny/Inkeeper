@@ -474,13 +474,18 @@ component General inherits VerticalLayout {
     property <bool> off: root.setup.state == SetupState.off;
     property <bool> players-right: root.is-between(players.text, 1, 100000);
     property <bool> distance-right: root.is-between(distance.text, 2, 32);
-    property <bool> can-save: root.players-right && root.distance-right && State.options-state == OptionsState.ready;
+    // What somebody has written into the file by hand is accepted as it is.
+    property <bool> new-port: port.text != State.options.port;
+    property <bool> port-right: !root.new-port || root.is-between(port.text, 1024, 65535);
+    property <bool> port-taken: root.new-port && port.text == State.options-taken;
+    property <bool> can-save: root.port-right && !root.port-taken && root.players-right && root.distance-right && State.options-state == OptionsState.ready;
     pure function is-between(text: string, least: int, most: int) -> bool {
         text.is-float() && text.to-float() == floor(text.to-float()) && text.to-float() >= least && text.to-float() <= most
     }
     function save(restart: bool) {
         Actions.save-options(root.setup.folder, {
             memory: root.memory,
+            port: root.new-port ? round(port.text.to-float()) : State.options.port,
             players: round(players.text.to-float()),
             message: message.text,
             difficulty: root.difficulty,
@@ -512,12 +517,26 @@ component General inherits VerticalLayout {
             }
         }
     }
-    Labeled {
+    HorizontalLayout {
         vertical-stretch: 0;
-        label: @tr("Text in the list of servers");
-        message := Field {
+        spacing: 12px;
+        Labeled {
+            horizontal-stretch: 1;
             label: @tr("Text in the list of servers");
-            text: State.options.message;
+            message := Field {
+                label: @tr("Text in the list of servers");
+                text: State.options.message;
+            }
+        }
+        Labeled {
+            width: 110px;
+            label: @tr("Port");
+            problem: root.port-taken ? @tr("Already in use") : root.port-right ? "" : @tr("1024 to 65535");
+            port := Field {
+                label: @tr("Port");
+                text: State.options.port;
+                invalid: root.port-taken || !root.port-right;
+            }
         }
     }
     HorizontalLayout {
@@ -554,7 +573,8 @@ component General inherits VerticalLayout {
     Rectangle { vertical-stretch: 1; }
     Muted {
         text: State.options-problem != "" ? State.options-problem
-            : root.off ? "" : @tr("Changes work after the next start. A restart disconnects all players.");
+            : root.off ? "" : root.new-port ? @tr("A new port needs a restart, which disconnects all players. After that they need the new address.")
+            : @tr("Changes work after the next start. A restart disconnects all players.");
         color: State.options-problem != "" ? Theme.error : Theme.muted;
         wrap: word-wrap;
     }
@@ -568,7 +588,8 @@ component General inherits VerticalLayout {
         TextButton {
             label: @tr("Save");
             main: root.off;
-            enabled: root.can-save;
+            // A game that runs would stay on the port it has, while its address says something else.
+            enabled: root.can-save && (root.off || !root.new-port);
             clicked => { root.save(false); }
         }
         if !root.off: TextButton {
