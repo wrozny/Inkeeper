@@ -1158,6 +1158,18 @@ msgstr "Wpuszczaj tylko graczy z białej listy"
 msgid "Changes work after the next start. A restart disconnects all players."
 msgstr "Zmiany działają od następnego włączenia. Ponowne uruchomienie rozłącza wszystkich graczy."
 
+msgid "Already in use"
+msgstr "Już zajęty"
+
+msgid "1024 to 65535"
+msgstr "1024–65535"
+
+msgid "A new port needs a restart, which disconnects all players. After that they need the new address."
+msgstr "Nowy port wymaga ponownego uruchomienia, które rozłącza wszystkich graczy. Potem potrzebują nowego adresu."
+
+msgid "It also closes what no service uses any more (port {})."
+msgstr "Zamknie też to, czego nie używa już żaden serwis (port {})."
+
 msgid "Save and restart"
 msgstr "Zapisz i uruchom ponownie"
 

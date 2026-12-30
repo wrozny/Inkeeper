@@ -101,10 +101,6 @@ caddy=$HOME/.local/share/inkeeper/caddy/caddy
 unit=inkeeper-web-$(id -un).service
 has() { command -v "$1" >/dev/null 2>&1; }
 fail() { echo "$1" >&2; exit 1; }
-listens() {
-  if has ss; then [ -n "$(ss -ltn "sport = :$1" 2>/dev/null | sed 1d)" ]
-  else grep -qi ":$(printf %04X "$1") [0-9A-F]*:0000 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; fi
-}
 "#;
 
 const LOOK: &str = r#"
@@ -242,7 +238,10 @@ async fn say(
     input: &str,
 ) -> Result<String, Failure> {
     let arguments: Vec<&[u8]> = arguments.iter().map(|one| one.as_bytes()).collect();
-    let line = command::script(&[COMMON, script].concat(), &arguments);
+    let line = command::script(
+        &[COMMON, super::script::LISTENS, script].concat(),
+        &arguments,
+    );
     let input = format!("{input}\n");
     let output = command::run(connection, &line, Some(input.as_bytes()), command::LIMIT).await?;
     if output.status == Some(0) {

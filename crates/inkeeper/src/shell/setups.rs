@@ -381,6 +381,7 @@ impl Shell {
         let number = self.setups.options;
         self.state(|state| {
             state.set_options_state(OptionsState::Loading);
+            state.set_options_taken("".into());
             state.set_options_problem("".into());
         });
         let Some(connection) = self.connection.clone() else {
@@ -420,6 +421,7 @@ impl Shell {
         let place = sizes.iter().position(|size| Some(*size) == found.memory);
         let row = SetupOptions {
             memory: place.map_or(-1, |place| place as i32),
+            port: found.port.to_string().into(),
             players: found.players.to_string().into(),
             message: (&found.message).into(),
             difficulty: found.difficulty as i32,
@@ -439,11 +441,14 @@ impl Shell {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let (Ok(players), Ok(distance)) = (row.players.parse(), row.distance.parse()) else {
+        let (Ok(port), Ok(players), Ok(distance)) =
+            (row.port.parse(), row.players.parse(), row.distance.parse())
+        else {
             return;
         };
         let new = Options {
             memory: self.setups.sizes.get(row.memory as usize).copied(),
+            port,
             players,
             message: (&row.message).into(),
             difficulty: row.difficulty as usize,
@@ -459,9 +464,9 @@ impl Shell {
         let folder = folder.to_owned();
         let save = async move {
             let result = options::write(&connection, &folder, &new).await;
-            (folder, result)
+            (folder, port, result)
         };
-        self.link.ask(save, move |shell, (folder, result)| {
+        self.link.ask(save, move |shell, (folder, port, result)| {
             let is_shown = shell.setups.options == number;
             match result {
                 Ok(()) => {
@@ -471,7 +476,13 @@ impl Shell {
                     if restart {
                         shell.restart_setup(folder);
                     }
+                    // Its address may be another one now.
+                    shell.look_again_at_setups();
                 }
+                Err(minecraft::Failure::PortTaken) if is_shown => shell.state(|state| {
+                    state.set_options_state(OptionsState::Ready);
+                    state.set_options_taken(port.to_string().into());
+                }),
                 Err(failure) if is_shown => shell.state(|state| {
                     state.set_options_state(OptionsState::Ready);
                     state.set_options_problem(reason(failure).into());

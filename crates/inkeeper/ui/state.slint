@@ -107,8 +107,9 @@ export struct SetupRow {
     site: bool, domain: string, app-port: int, answers: bool,
     // It starts together with the machine. Not every machine can do that.
     can-boot: bool, boots: bool,
-    // What others need to get through to, and the address its domain lacks.
-    ports: string, reach: Reach, record: string,
+    // What others need to get through to, ports of the firewall that no service needs any more, and the
+    // address its domain lacks.
+    ports: string, left-open: string, reach: Reach, record: string,
 }
 // The folder is empty for a new one, the port only used for an application.
 export struct SiteDraft { folder: string, name: string, domain: string, is-app: bool, port: string }
@@ -119,7 +120,7 @@ export enum AdminState {
 export struct AdminInfo { folder: string, state: AdminState, detail: string }
 // What can be set for one. The memory is its place in `State.options-memory`, -1 when it is unknown.
 export struct SetupOptions {
-    memory: int, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
+    memory: int, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
 }
 export enum OptionsState { loading, ready, saving, saved }
 // A file in the folder of the mods, or one that was taken out and can be put back.
@@ -222,6 +223,8 @@ export global State {
     in property <OptionsState> options-state;
     // Why they cannot be read or saved.
     in property <string> options-problem;
+    // A port that could not be saved because something else uses it.
+    in property <string> options-taken;
     // Those of one setup, and why they cannot be shown.
     in property <[ModRow]> mods;
     in property <bool> mods-busy;
