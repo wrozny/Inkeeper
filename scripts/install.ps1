@@ -1,10 +1,13 @@
 <#
 Builds Inkeeper and installs it for the current user. Run again to update, also while it is open.
 Servers and settings are in %USERPROFILE%\.inkeeper and stay as they are.
+Afterwards everything that was compiled in this checkout is deleted, because it takes many gigabytes.
+-KeepBuild keeps it, so that the next build is faster.
 #>
 param(
     [string]$Target = "$env:LOCALAPPDATA\Programs\Inkeeper",
-    [switch]$NoShortcut
+    [switch]$NoShortcut,
+    [switch]$KeepBuild
 )
 $ErrorActionPreference = 'Stop'
 # Relative to where the script was called from, not to the project.
@@ -35,5 +38,10 @@ if (-not $NoShortcut) {
     $shortcut.TargetPath = Join-Path $Target 'inkeeper.exe'
     $shortcut.WorkingDirectory = $Target
     $shortcut.Save()
+}
+if (-not $KeepBuild) {
+    cargo clean
+    # It is installed all the same, for example when a debug build of this checkout is still running.
+    if ($LASTEXITCODE -ne 0) { Write-Host 'Not everything in the folder target could be deleted.' }
 }
 Write-Host "Installed in $Target. Restart Inkeeper and your agents to use this version."

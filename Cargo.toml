@@ -12,6 +12,11 @@ publish = false
 [workspace.dependencies]
 inkeeper-core = { path = "crates/inkeeper-core" }
 
+# Enough for the lines in a backtrace. All data for a debugger would take gigabytes, mostly for the code
+# Slint makes: `CARGO_PROFILE_DEV_DEBUG=full` brings it back for one build.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies are optimised even in debug builds: the UI is drawn on the CPU.
 [profile.dev.package."*"]
 opt-level = 2
