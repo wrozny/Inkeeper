@@ -3,7 +3,7 @@
 use inkeeper_core::{
     arrange::{self, Failure as NotMoved, NotCopied},
     connection::{Connection, Failure, connect},
-    edit::{self, NotSaved, Rights},
+    edit::{self, NotSaved, Part, Rights},
     extract::{self, Place, extract, look},
     files::{self, Files, Problem},
     host_keys, key_files,
@@ -943,6 +943,44 @@ async fn edit_files(world: &World, connection: &Connection) {
     assert_eq!(result, Err(NotSaved::Changed));
     save("new.txt", "new", text.format, None).await.unwrap();
     assert_eq!(std::fs::read(home.join("new.txt")).unwrap(), b"new");
+
+    // Of a large file only what is new goes over the line.
+    let large: String = (0..200_000).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(home.join("large"), &large).unwrap();
+    let path = b"/home/ubuntu/edit/large";
+    let (bytes, version) = edit::read_part(&files, path, 7, 1_000_000).await.unwrap();
+    assert!(bytes == large.as_bytes()[7..1_000_007], "content differs");
+    assert_eq!(version.size(), large.len() as u64);
+    let end = large.len() as u64;
+    let old = |start, end| Part::Old {
+        start,
+        length: end - start,
+    };
+    let parts = [
+        old(0, 7),
+        Part::New("żółw\n".into()),
+        old(1_000_000, end),
+        Part::New(b"end".to_vec()),
+        Part::New(Vec::new()),
+        old(0, 6),
+    ];
+    let save =
+        async |version| edit::save_parts(connection, path, &parts, version, &Rights::User).await;
+    let next = save(Some(&version)).await.unwrap();
+    let wanted = [
+        &large[..7],
+        "żółw\n",
+        &large[1_000_000..],
+        "end",
+        &large[..6],
+    ]
+    .concat();
+    assert!(
+        std::fs::read_to_string(home.join("large")).unwrap() == wanted,
+        "content differs"
+    );
+    assert_eq!(next.size(), wanted.len() as u64);
+    assert_eq!(save(Some(&version)).await, Err(NotSaved::Changed));
 }
 
 async fn use_terminal(connection: &Connection) {

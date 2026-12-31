@@ -19,6 +19,8 @@ sys-locale = "0.3"
 # Only the software renderer: it needs no GPU context, which keeps memory use low.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+# How many cells of the screen a letter takes. Already part of the terminal.
+unicode-width = "0.2"
 alacritty_terminal = { version = "0.26.0", default-features = false }
 
 # Inkeeper is made for Windows. This is for working on it and testing it elsewhere.

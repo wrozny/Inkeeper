@@ -36,7 +36,7 @@ component Toast inherits Rectangle {
         || root.kind == ToastKind.change-stopped || root.kind == ToastKind.move-inside
         || root.kind == ToastKind.name-taken;
     property <bool> not-opened: root.kind == ToastKind.open-failed || root.kind == ToastKind.open-denied
-        || root.kind == ToastKind.open-missing || root.kind == ToastKind.open-too-big || root.kind == ToastKind.open-no-text;
+        || root.kind == ToastKind.open-missing || root.kind == ToastKind.open-no-text;
     property <bool> downloaded: root.kind == ToastKind.downloaded || root.kind == ToastKind.downloaded-partly;
     property <string> title: root.kind == ToastKind.settings-not-saved ? @tr("Settings not saved")
         : root.kind == ToastKind.servers-not-saved ? @tr("Servers not saved")
@@ -66,6 +66,8 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.restore-failed ? @tr("Copy not restored")
         : root.not-changed ? @tr("Nothing was changed")
         : root.not-opened ? @tr("Not opened")
+        : root.kind == ToastKind.edit-broken ? @tr("Nothing was changed")
+        : root.kind == ToastKind.copy-too-much ? @tr("Not copied")
         : root.kind == ToastKind.disk-full ? @tr("The disk is full")
         : root.not-downloaded ? @tr("Not downloaded")
         : @tr("Settings could not be read");
@@ -132,15 +134,17 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.change-stopped ? @tr("There is no connection to the server.")
         : root.kind == ToastKind.open-denied ? @tr("No permission to read {}", toast.detail)
         : root.kind == ToastKind.open-missing ? @tr("{} is no longer on the server", toast.detail)
-        : root.kind == ToastKind.open-too-big
-            ? @tr("{} is larger than 1 MB. Download it to work with it.", toast.detail)
+        : root.kind == ToastKind.edit-broken
+            ? @tr("This part of the file is not UTF-8. It stays as it is, because a change would damage it.")
+        : root.kind == ToastKind.copy-too-much
+            ? @tr("The clipboard gets no more than 16 MB. Download the file instead.")
         : root.kind == ToastKind.open-no-text ? @tr("{} is not a text in UTF-8.", toast.detail)
         : root.kind == ToastKind.download-denied ? @tr("No permission to read {}", toast.detail)
         : root.kind == ToastKind.download-missing ? @tr("{} is no longer on the server", toast.detail)
         : root.kind == ToastKind.disk-full ? @tr("There is no room on this computer for {}", toast.detail)
         : toast.detail;
     property <string> action: root.failed ? @tr("Try again") : root.downloaded ? @tr("Show in folder")
-        : root.kind == ToastKind.open-too-big || root.kind == ToastKind.open-no-text ? @tr("Download") : "";
+        : root.kind == ToastKind.open-no-text ? @tr("Download") : "";
 
     width: 360px;
     border-radius: Theme.radius;

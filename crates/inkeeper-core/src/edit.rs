@@ -9,13 +9,25 @@ use crate::{
 use futures_util::{StreamExt, stream};
 use russh_sftp::protocol::SftpHandle;
 
-/// Larger files are for downloading. An editor that keeps the whole text would become slow.
+/// Agents get no larger files. The editor reads a file part by part and has no limit.
 pub const LIMIT: u64 = 1024 * 1024;
 
 /// Which state of a file was read: the time of its last change and its size. Tells whether somebody
 /// else has changed it since.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Version(String);
+
+impl Version {
+    fn new(modified: impl std::fmt::Display, size: u64) -> Self {
+        Self(format!("{modified} {size}"))
+    }
+
+    /// The size of the file in bytes.
+    pub fn size(&self) -> u64 {
+        let size = self.0.rsplit(' ').next();
+        size.and_then(|size| size.parse().ok()).unwrap_or(0)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
@@ -110,7 +122,7 @@ pub async fn open(files: &Files, path: &[u8]) -> Result<Text, NotOpened> {
     }
     let handle = files.open_file(path).await?;
     // One more than allowed, because the file may have grown, or lie about its size.
-    let bytes = read(files, &handle).await;
+    let bytes = read(files, &handle, 0, LIMIT + 1).await;
     files.close_file(handle).await;
     let bytes = bytes?;
     if bytes.len() as u64 > LIMIT {
@@ -120,14 +132,36 @@ pub async fn open(files: &Files, path: &[u8]) -> Result<Text, NotOpened> {
     Ok(Text {
         text,
         format,
-        version: Version(format!("{modified} {size}")),
+        version: Version::new(modified, size),
     })
 }
 
-async fn read(files: &Files, handle: &SftpHandle) -> Result<Vec<u8>, Problem> {
+/// Reads so many bytes from a place in a file, fewer at its end. Also tells which version it has now.
+pub async fn read_part(
+    files: &Files,
+    path: &[u8],
+    start: u64,
+    length: u64,
+) -> Result<(Vec<u8>, Version), Problem> {
+    let handle = files.open_file(path).await?;
+    let (bytes, now) = tokio::join!(
+        read(files, &handle, start, length),
+        files.size_and_time(path)
+    );
+    files.close_file(handle).await;
+    let (size, modified) = now?;
+    Ok((bytes?, Version::new(modified, size)))
+}
+
+async fn read(
+    files: &Files,
+    handle: &SftpHandle,
+    start: u64,
+    length: u64,
+) -> Result<Vec<u8>, Problem> {
     // Several parts at a time, because each takes as long as the way to the server and back.
-    let starts = (0..=LIMIT).step_by(PART);
-    let mut parts = stream::iter(starts.map(|start| files.read(handle, start, PART))).buffered(16);
+    let starts = (start..start + length).step_by(PART);
+    let mut parts = stream::iter(starts.map(|start| files.read(handle, start, PART))).buffered(32);
     let mut bytes = Vec::new();
     while let Some(part) = parts.next().await {
         let part = part?;
@@ -136,24 +170,42 @@ async fn read(files: &Files, handle: &SftpHandle) -> Result<Vec<u8>, Problem> {
             break;
         }
     }
+    bytes.truncate(length as usize);
     Ok(bytes)
 }
 
+/// What the new file consists of, one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// So many bytes from this place of the file that is on the server.
+    Old {
+        start: u64,
+        length: u64,
+    },
+    New(Vec<u8>),
+}
+
 /// Collects the whole text first, so that a connection that breaks in the middle changes nothing.
-/// The first line of the input is the password for `sudo`, or empty.
+/// The first line of the input is the password for `sudo`, or empty. Then come the parts of the file: what
+/// they are taken from, where they start and how long they are, up to a line with a dot. The rest are
+/// the bytes that are new.
 const COLLECT: &str = r#"
 export LC_ALL=C
-length=$1 rights=$2 write=$3 target=$4 version=$5
+length=$1 rights=$2 write=$3 target=$4 version=$5 total=$6
 IFS= read -r password
-draft=$(mktemp) || exit 1
-trap 'rm -f "$draft"' EXIT
+# Often the usual folder is kept in memory.
+if [ "$total" -gt 67108864 ] && [ -w /var/tmp ]; then export TMPDIR=/var/tmp; fi
+draft= parts=
+trap 'rm -f "$draft" "$parts"' EXIT
 trap 'exit 1' HUP INT TERM
+draft=$(mktemp) && parts=$(mktemp) || exit 1
+while IFS= read -r line && [ "$line" != . ]; do echo "$line"; done > "$parts"
 cat > "$draft" || exit 1
 [ "$(($(wc -c < "$draft")))" -eq "$length" ] || { echo "incomplete" >&2; exit 1; }
 case $rights in
-user) sh -c "$write" sh "$draft" "$target" "$version" ;;
-admin) sudo -n sh -c "$write" sh "$draft" "$target" "$version" < /dev/null ;;
-password) printf '%s\n' "$password" | sudo -k -S -p '' sh -c "$write" sh "$draft" "$target" "$version" ;;
+user) sh -c "$write" sh "$draft" "$target" "$version" "$parts" "$total" ;;
+admin) sudo -n sh -c "$write" sh "$draft" "$target" "$version" "$parts" "$total" < /dev/null ;;
+password) printf '%s\n' "$password" | sudo -k -S -p '' sh -c "$write" sh "$draft" "$target" "$version" "$parts" "$total" ;;
 esac
 "#;
 
@@ -161,16 +213,32 @@ esac
 /// in it comes back when that fails.
 const WRITE: &str = r#"
 export LC_ALL=C
-draft=$1 target=$2 version=$3
-if [ -n "$version" ]; then
+draft=$1 target=$2 version=$3 parts=$4 total=$5
+if [ "$total" -gt 67108864 ] && [ -w /var/tmp ]; then export TMPDIR=/var/tmp; fi
+check() {
+  [ -n "$version" ] || return 0
   [ -e "$target" ] || exit 91
   now=$(stat -Lc '%Y %s' -- "$target" 2>/dev/null)
   [ -z "$now" ] || [ "$now" = "$version" ] || exit 91
+}
+old= made=
+trap 'rm -f "$old" "$made"' EXIT
+check
+if [ -e "$target" ]; then [ -f "$target" ] && [ -w "$target" ] || exit 93; fi
+if grep -q '^old ' "$parts"; then
+  # Without a time the size has to do.
+  [ -z "$version" ] || [ "$(($(wc -c < "$target")))" -eq "${version#* }" ] || exit 91
+  made=$(mktemp) || exit 1
+  while read -r from start length; do
+    if [ "$from" = old ]; then from=$target; else from=$draft; fi
+    tail -c "+$((start + 1))" -- "$from" | head -c "$length"
+  done < "$parts" > "$made"
+  [ "$(($(wc -c < "$made")))" -eq "$total" ] || { echo "incomplete" >&2; exit 1; }
+  check
+  draft=$made
 fi
 if [ -e "$target" ]; then
-  [ -f "$target" ] && [ -w "$target" ] || exit 93
   old=$(mktemp) || exit 1
-  trap 'rm -f "$old"' EXIT
   cat < "$target" > "$old" || exit 1
   cat < "$draft" > "$target" || { status=$?; cat < "$old" > "$target"; exit $status; }
 else
@@ -188,6 +256,18 @@ pub async fn save(
     version: Option<&Version>,
     rights: &Rights,
 ) -> Result<Version, NotSaved> {
+    let parts = [Part::New(bytes.to_vec())];
+    save_parts(connection, path, &parts, version, rights).await
+}
+
+/// Puts a file together from parts of the old one and what is new. Those of the old one need a `version`.
+pub async fn save_parts(
+    connection: &Connection,
+    path: &[u8],
+    parts: &[Part],
+    version: Option<&Version>,
+    rights: &Rights,
+) -> Result<Version, NotSaved> {
     let (rights, password) = match rights {
         Rights::User => ("user", ""),
         Rights::Admin(None) => ("admin", ""),
@@ -195,8 +275,29 @@ pub async fn save(
     };
     let mut input = password.replace(['\n', '\r'], "").into_bytes();
     input.push(b'\n');
-    input.extend(bytes);
-    let length = bytes.len().to_string();
+    let (mut new, mut total) = (0, 0);
+    for part in parts {
+        let line = match part {
+            Part::Old { start, length } => {
+                total += length;
+                format!("old {start} {length}\n")
+            }
+            Part::New(bytes) => {
+                let line = format!("new {new} {}\n", bytes.len());
+                new += bytes.len();
+                total += bytes.len() as u64;
+                line
+            }
+        };
+        input.extend(line.bytes());
+    }
+    input.extend(b".\n");
+    for part in parts {
+        if let Part::New(bytes) = part {
+            input.extend(bytes);
+        }
+    }
+    let (length, total) = (new.to_string(), total.to_string());
     let version = version.map_or("", |version| &version.0);
     let command = command::script(
         COLLECT,
@@ -206,6 +307,7 @@ pub async fn save(
             WRITE.as_bytes(),
             path,
             version.as_bytes(),
+            total.as_bytes(),
         ],
     );
     let output = command::run(connection, &command, Some(&input), OUTPUT_LIMIT)

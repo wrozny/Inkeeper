@@ -13,7 +13,7 @@ export enum ToastKind {
     packed-partly, pack-failed, pack-denied, pack-stopped,
     install-failed, install-denied, install-unknown, install-stopped,
     name-taken, move-inside, change-failed, change-denied, change-missing, change-protected, change-stopped,
-    open-failed, open-denied, open-missing, open-too-big, open-no-text,
+    open-failed, open-denied, open-missing, open-no-text, edit-broken, copy-too-much,
     setup-done, setup-failed, setup-offline, setup-key, setup-processor, setup-no-version, setup-blocked,
     setup-full, setup-download, setup-stopped, mods-added, mod-there, switch-failed,
     setup-updated, update-kept, update-stopped,
@@ -146,14 +146,23 @@ export enum WebProblem { none, key-missing, key-refused, offline, other }
 export struct AgentInfo { name: string, server: string }
 
 // The open file. The id is 0 while there is none, and another one whenever a file is opened.
-export struct EditorInfo { id: int, name: string, path: string, crlf: bool }
+export struct EditorInfo { id: int, name: string, path: string }
 export enum SaveProblem {
     none, changed, denied, password-needed, password-wrong, no-admin, disk-full, gone, other,
 }
-// Places in a text, in the way of `TextInput`. -1 when there is none.
-export struct Found { start: int, end: int }
-// The text without the last change, and where the cursor belongs. Nothing was found when there is none.
-export struct Undone { found: bool, text: string, at: int }
+// Why the rest of an open file cannot be read.
+export enum ReadProblem { none, changed, other }
+// Letters of a line that is in sight, and the cells they take, counted from the left edge.
+export struct EditorRun { column: int, columns: int, text: string }
+// The cells between the last two are selected.
+export struct EditorLine { number: string, runs: [EditorRun], from: int, to: int }
+// The cell of the cursor, or -1. How much of the first line and column is hidden, where the bars for
+// scrolling are and how long, all from 0 to 1. The digits of the longest number, and whether something is
+// selected.
+export struct EditorPaint {
+    column: int, line: int, hidden-line: float, hidden-column: float,
+    down: float, down-size: float, aside: float, aside-size: float, digits: int, chosen: bool,
+}
 
 export struct TerminalTab { id: int, title: string, ended: bool }
 // Letters in a row that look the same.
@@ -277,9 +286,21 @@ export global State {
     in property <GrantInfo> grant;
 
     in property <EditorInfo> editor;
-    // The text as it is on the server.
-    in property <string> editor-text;
+    // The lines in sight. The revision is another one whenever something has changed.
+    in property <[EditorLine]> editor-lines;
+    in property <EditorPaint> editor-paint;
+    in property <int> editor-revision;
     in-out property <bool> editor-changed;
+    // Everything of it is here, so it can be saved whatever has become of the file.
+    in property <bool> editor-whole;
+    // How much was read while the user waits for something further on, in percent, or -1.
+    in property <int> editor-progress: -1;
+    in property <ReadProblem> read-problem;
+    in property <string> read-reason;
+    in-out property <bool> find-missing;
+    // What belongs into the clipboard whenever the number rises.
+    in-out property <string> copied-text;
+    in property <int> copies;
     in property <bool> saving;
     in property <SaveProblem> save-problem;
     in property <string> save-reason;
@@ -449,29 +470,39 @@ export global Actions {
     callback set-grant(int, string, int);
 
     callback edit-file(int);
-    // The text, whether to save over changes of others, whether as administrator, and the password.
-    callback save-file(string, bool, bool, string);
+    // Whether to save over changes of others, whether as administrator, and the password.
+    callback save-file(bool, bool, string);
     callback reload-file();
     callback close-file();
     // The answers when a text would be lost: save it first, give it up, or do nothing.
-    callback save-and-go-on(string);
+    callback save-and-go-on();
     callback drop-and-go-on();
     callback stay();
     // False when the user has to answer something first.
     callback may-quit() -> bool;
     // Ends what still runs and goes on.
     callback leave();
-    // Text, wanted, where to start, and whether to go backwards.
-    pure callback find(string, string, int, bool) -> Found;
-    // The text with a tab in the place of what stands between two offsets.
-    callback insert-tab(string, int, int) -> string;
-    // Remembers what is changed in the text. Undoing goes forward again with `true`.
-    callback start-history(string);
-    callback note-change(string);
-    callback undo(bool) -> Undone;
-    pure callback count-lines(string) -> int;
-    // The numbers of so many lines from this one on, below each other.
-    pure callback line-numbers(int, int) -> string;
+    // Another attempt to read the rest of the open file.
+    callback read-again();
+    // The cells that fit into the editor: columns and lines.
+    callback resize-editor(int, int);
+    // False when the key means nothing to a text.
+    callback editor-key(TerminalKey) -> bool;
+    // The text comes with `State.copies`, and with `true` it is taken out.
+    callback copy-in-editor(bool);
+    callback paste-in-editor(string);
+    callback select-all-in-editor();
+    // A place in cells. Two clicks take the word, three the line. With `true` the selection goes up to there.
+    callback click-in-editor(float, float, int, bool);
+    // By lines and columns.
+    callback scroll-editor(float, float);
+    // To a part from 0 to 1, with `true` to the side.
+    callback scroll-editor-to(float, bool);
+    // Wanted, and whether to go backwards.
+    callback find-in-editor(string, bool);
+    callback stop-waiting();
+    // The text for programs that read the screen aloud, for a revision.
+    pure callback read-editor-aloud(int) -> string;
 
     // Starts in the folder of a file, with 0 in the home folder.
     callback new-terminal(int);

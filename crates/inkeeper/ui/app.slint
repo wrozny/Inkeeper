@@ -274,9 +274,6 @@ export component App inherits Window {
                             // Only hidden without a connection, so that nothing typed is lost.
                             if State.editor.id != 0: Editor {
                                 visible: State.link == Link.connected;
-                                property <string> typed: self.text;
-                                init => { root.typed = self.text; }
-                                changed typed => { root.typed = self.typed; }
                             }
                         }
                         if root.terminal-open && State.server.id != 0: Rectangle {
@@ -407,12 +404,9 @@ export component App inherits Window {
         width: root.width;
         height: root.height;
     }
-    // What stands in the editor right now.
-    property <string> typed;
     unsaved := UnsavedDialog {
         width: root.width;
         height: root.height;
-        text: root.typed;
     }
 
     if !root.maximized: Rectangle {

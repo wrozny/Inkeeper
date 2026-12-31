@@ -12,7 +12,6 @@ mod machine;
 mod setups;
 mod terminals;
 
-pub use editor::find;
 pub use setups::megabytes;
 
 use crate::{
@@ -158,6 +157,7 @@ impl Shell {
         shell.state(|state| {
             state.set_files(ModelRc::from(shell.tree.clone()));
             state.set_terminal_lines(shell.terminal_lines());
+            state.set_editor_lines(shell.editor_lines());
         });
         shell.show_settings();
         shell.show_sizes();
@@ -304,9 +304,7 @@ impl Shell {
                         .show(ToastKind::DownloadFailed, error.to_string());
                 }
             }
-            Some(kind @ (ToastKind::OpenTooBig | ToastKind::OpenNoText)) => {
-                self.download_refused(kind);
-            }
+            Some(ToastKind::OpenNoText) => self.download_refused(),
             Some(kind) => self.try_again(kind),
             None => {}
         }
@@ -607,7 +605,6 @@ impl Shell {
             }
             Event::Failed(failure) => self.failed(failure),
             Event::Worked(number, outcome) => self.worked(number, outcome),
-            Event::Opened(path, result) => self.file_opened(path, result),
             Event::Saved(result) => self.file_saved(result),
             Event::Changed(changed) => self.changed(changed),
             Event::Looked(path, result) => self.looked(path, result),
@@ -644,6 +641,7 @@ impl Shell {
                     self.tree.show_system(self.settings.system_files);
                 }
                 self.refresh_files();
+                self.read_on();
             }
             Err(problem) => {
                 let reason = match problem {

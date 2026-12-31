@@ -1,11 +1,22 @@
 //! The text file that is open in the middle of the window.
 
 use super::Shell;
-use crate::{EditorInfo, SaveProblem, ToastKind, tree::readable, work::Job};
+use crate::{
+    EditorInfo, EditorLine, EditorPaint, EditorRun, ReadProblem, SaveProblem, ToastKind,
+    document::{Batch, Document, Place},
+    tree::readable,
+    view::{self, Action, FIRST, Held, Need, Row, Told, View},
+    work::Job,
+};
 use inkeeper_core::{
-    edit::{self, Format, NotOpened, NotSaved, Rights, Text, Version},
+    edit::{self, NotSaved, Part, Rights, Version},
     files::{Entry, Problem, split},
 };
+use slint::{Model, ModelRc, VecModel};
+use std::rc::Rc;
+
+/// Smaller files are sent as a whole, which also works where the server cannot tell their version.
+const SMALL: u64 = 1024 * 1024;
 
 /// What has to wait until the user has said what happens to an unsaved text, or to what still runs.
 #[derive(Clone)]
@@ -25,23 +36,39 @@ pub struct Editor {
     open: Option<Open>,
     /// What was asked for and is on its way.
     opening: Option<Vec<u8>>,
-    /// What cannot be edited but downloaded, with the message that says so.
-    refused: Vec<(ToastKind, Vec<u8>, Entry)>,
+    /// What cannot be edited but downloaded.
+    refused: Option<(Vec<u8>, Entry)>,
     asked: Option<(Vec<u8>, Entry)>,
     next: Option<Next>,
     /// The user does not want to save the text. It stays until it is really left.
     pub(super) given_up: bool,
     last: i32,
+    /// The lines in sight, and what is drawn in them.
+    lines: Rc<VecModel<EditorLine>>,
+    drawn: Vec<Row>,
+    /// The cells that fit into the window.
+    size: (usize, usize),
 }
 
 struct Open {
     path: Vec<u8>,
-    format: Format,
     version: Version,
-    /// What is on its way to the server.
-    saving: Option<String>,
-    /// What the user wanted to save meanwhile.
-    later: Option<String>,
+    view: View,
+    /// Tells the answer that is waited for from those that are too late.
+    reading: Option<u32>,
+    readings: u32,
+    /// Nothing more is read until the user has decided.
+    stuck: bool,
+    /// The size of the file that is on its way to the server.
+    saving: Option<u64>,
+    /// The user wanted to save once more meanwhile.
+    later: bool,
+}
+
+/// What was read: this again, and maybe what comes behind it.
+struct Reading {
+    again: Option<(Place, Vec<u8>)>,
+    next: Option<Batch>,
 }
 
 impl Shell {
@@ -60,15 +87,32 @@ impl Shell {
         if let Some(files) = &self.files {
             self.editor.opening = Some(path.clone());
             self.editor.asked = Some((path.clone(), entry));
-            self.link.open_text(files.clone(), path);
+            self.read_first(files.clone(), path);
         }
     }
 
+    /// Reads the beginning of a file. The rest comes while the user already sees that.
+    fn read_first(&self, files: std::sync::Arc<inkeeper_core::files::Files>, path: Vec<u8>) {
+        let read = async move {
+            let read = edit::read_part(&files, &path, 0, FIRST).await;
+            let opened = read.map(|(bytes, version)| {
+                // Some files of the system have a content but no size.
+                let size = match bytes.len() as u64 {
+                    FIRST => version.size().max(FIRST),
+                    all => all,
+                };
+                Document::open(&bytes, size).map(|document| (document, version))
+            });
+            (path, opened)
+        };
+        self.link.ask(read, |shell, (path, opened)| {
+            shell.file_opened(path, opened)
+        });
+    }
+
     /// Downloads what a message has said cannot be edited.
-    pub(super) fn download_refused(&mut self, kind: ToastKind) {
-        let mut all = self.editor.refused.iter();
-        if let Some(place) = all.position(|refused| refused.0 == kind) {
-            let (_, path, entry) = self.editor.refused.remove(place);
+    pub(super) fn download_refused(&mut self) {
+        if let Some((path, entry)) = self.editor.refused.take() {
             self.work.add(Job::Download {
                 path,
                 entry,
@@ -79,70 +123,355 @@ impl Shell {
         }
     }
 
-    pub(super) fn file_opened(&mut self, path: Vec<u8>, result: Result<Text, NotOpened>) {
+    fn file_opened(&mut self, path: Vec<u8>, result: Result<Option<(Document, Version)>, Problem>) {
         // Meanwhile the user may want another one.
         if self.editor.opening.as_ref() != Some(&path) {
             return;
         }
         self.editor.opening = None;
         let shown = readable(&path);
-        match result {
-            Ok(text) => {
+        let (kind, detail) = match result {
+            Ok(Some((document, version))) => {
                 self.editor.last += 1;
                 let info = EditorInfo {
                     id: self.editor.last,
                     name: readable(split(&path).1).into(),
                     path: shown.into(),
-                    crlf: text.format.crlf,
                 };
+                let mut view = View::new(document);
+                let (columns, rows) = self.editor.size;
+                view.resize(columns, rows);
                 self.editor.open = Some(Open {
                     path,
-                    format: text.format,
-                    version: text.version,
+                    version,
+                    view,
+                    reading: None,
+                    readings: 0,
+                    stuck: false,
                     saving: None,
-                    later: None,
+                    later: false,
                 });
                 self.state(|state| {
-                    state.set_editor_text(text.text.into());
-                    state.set_editor_changed(false);
                     state.set_saving(false);
                     state.set_save_problem(SaveProblem::None);
+                    state.set_read_problem(ReadProblem::None);
+                    state.set_find_missing(false);
                     state.set_editor(info);
                 });
+                self.show_text();
+                return self.read_on();
             }
-            Err(problem) => {
-                let (kind, detail) = match problem {
-                    NotOpened::TooBig => (ToastKind::OpenTooBig, shown),
-                    NotOpened::NoText => (ToastKind::OpenNoText, shown),
-                    NotOpened::Server(Problem::Denied) => (ToastKind::OpenDenied, shown),
-                    NotOpened::Server(Problem::Missing) => (ToastKind::OpenMissing, shown),
-                    NotOpened::Server(Problem::Other(reason) | Problem::Gone(reason)) => {
-                        (ToastKind::OpenFailed, format!("{shown}\n{reason}"))
-                    }
-                };
-                self.toasts.show(kind, detail);
-                if let Some((asked, entry)) = self.editor.asked.take()
-                    && asked == path
-                {
-                    self.editor.refused.retain(|refused| refused.0 != kind);
-                    self.editor.refused.push((kind, path, entry));
+            Ok(None) => (ToastKind::OpenNoText, shown),
+            Err(Problem::Denied) => (ToastKind::OpenDenied, shown),
+            Err(Problem::Missing) => (ToastKind::OpenMissing, shown),
+            Err(Problem::Other(reason) | Problem::Gone(reason)) => {
+                (ToastKind::OpenFailed, format!("{shown}\n{reason}"))
+            }
+        };
+        self.toasts.show(kind, detail);
+        self.editor.refused = self.editor.asked.take().filter(|asked| asked.0 == path);
+    }
+
+    // Reading the rest of it
+
+    /// Reads what the window or something that waits needs next, one part after the other.
+    pub(super) fn read_on(&mut self) {
+        let (Some(open), Some(files)) = (&mut self.editor.open, &self.files) else {
+            return;
+        };
+        if open.reading.is_some() || open.saving.is_some() || open.stuck {
+            return;
+        }
+        let Some(need) = open.view.needs() else {
+            return;
+        };
+        open.readings += 1;
+        let number = open.readings;
+        open.reading = Some(number);
+        let (id, files, path) = (self.editor.last, files.clone(), open.path.clone());
+        let (size, crlf) = open.view.document.kind();
+        let last = open.view.document.last();
+        let read = async move {
+            let (again, next) = match need {
+                // What is before it shows whether it is still the same file.
+                Need::Next(next) => (last, Some(next)),
+                Need::Again(again) => (Some(again), None),
+            };
+            let start = again.or(next).map_or(0, |place| place.start);
+            let both = [again, next].into_iter().flatten();
+            let length = both.map(|place| place.length).sum();
+            let read = edit::read_part(&files, &path, start, length).await;
+            read.map(|(mut bytes, version)| {
+                // It got shorter, so it is another one.
+                if (bytes.len() as u64) < length || version.size() < size {
+                    return None;
                 }
+                let rest = bytes.split_off(again.map_or(0, |place| place.length as usize));
+                Some(Reading {
+                    again: again.map(|place| (place, bytes)),
+                    next: next.map(|place| Batch::new(&rest, place.start, size, crlf)),
+                })
+            })
+        };
+        self.link.ask(read, move |shell, read| {
+            if shell.editor.last == id {
+                shell.was_read(number, read);
+            }
+        });
+    }
+
+    fn was_read(&mut self, number: u32, read: Result<Option<Reading>, Problem>) {
+        let Some(open) = &mut self.editor.open else {
+            return;
+        };
+        if open.reading != Some(number) {
+            return;
+        }
+        open.reading = None;
+        let document = &mut open.view.document;
+        let problem = match read {
+            Ok(Some(Reading { again, next })) => {
+                let is_same = again.is_none_or(|(place, bytes)| {
+                    document.is_same(place, &bytes) && document.fill(place, &bytes)
+                });
+                if let Some(next) = next.filter(|_| is_same) {
+                    document.add(next);
+                }
+                (!is_same).then_some((ReadProblem::Changed, String::new()))
+            }
+            Ok(None) | Err(Problem::Missing) => Some((ReadProblem::Changed, String::new())),
+            // It goes on with the next connection.
+            Err(Problem::Gone(_)) => return,
+            Err(Problem::Denied) => Some((ReadProblem::Other, String::new())),
+            Err(Problem::Other(reason)) => Some((ReadProblem::Other, reason)),
+        };
+        if let Some((problem, reason)) = problem {
+            open.stuck = true;
+            open.view.cancel();
+            self.state(|state| {
+                state.set_read_reason(reason.into());
+                state.set_read_problem(problem);
+            });
+            return self.show_text();
+        }
+        let told = open.view.go_on();
+        self.tell(told);
+        self.show_text();
+        self.read_on();
+    }
+
+    /// The user wants another attempt.
+    pub fn read_again(&mut self) {
+        if let Some(open) = &mut self.editor.open {
+            open.stuck = false;
+        }
+        self.state(|state| state.set_read_problem(ReadProblem::None));
+        self.read_on();
+    }
+
+    // What the user does with the text
+
+    fn with_view(&mut self, change: impl FnOnce(&mut View) -> Told) {
+        let Some(open) = &mut self.editor.open else {
+            return;
+        };
+        let told = change(&mut open.view);
+        self.tell(told);
+        self.show_text();
+        self.read_on();
+    }
+
+    fn tell(&mut self, told: Told) {
+        match told {
+            Told::Nothing => {}
+            Told::Copied(text) => self.state(|state| {
+                state.set_copied_text(text.into());
+                state.set_copies(state.get_copies() + 1);
+            }),
+            Told::NotFound => self.state(|state| state.set_find_missing(true)),
+            Told::Broken => self.toasts.show(ToastKind::EditBroken, String::new()),
+            Told::TooMuch => self.toasts.show(ToastKind::CopyTooMuch, String::new()),
+        }
+    }
+
+    pub fn resize_editor(&mut self, columns: i32, rows: i32) {
+        self.editor.size = (columns.max(1) as usize, rows.max(1) as usize);
+        let (columns, rows) = self.editor.size;
+        self.with_view(|view| {
+            view.resize(columns, rows);
+            Told::Nothing
+        });
+    }
+
+    /// False when the key means nothing to a text.
+    pub fn editor_key(&mut self, text: &str, held: Held) -> bool {
+        // Slint names the keys Shift, Ctrl, Alt, Caps Lock and Meta like this.
+        let is_modifier = text.starts_with(|one| ('\x10'..='\x18').contains(&one));
+        if is_modifier || self.editor.open.is_none() {
+            return false;
+        }
+        if text.starts_with('\x1b') {
+            let mut waited = false;
+            self.with_view(|view| {
+                waited = view.cancel();
+                Told::Nothing
+            });
+            return waited;
+        }
+        let Some(action) = view::action_of(text, held) else {
+            return false;
+        };
+        self.with_view(|view| view.act(action));
+        true
+    }
+
+    pub fn copy_in_editor(&mut self, cut: bool) {
+        self.with_view(|view| view.act(Action::Copy { cut }));
+    }
+
+    pub fn paste_in_editor(&mut self, text: &str) {
+        if !text.is_empty() {
+            let text = view::pasted(text);
+            self.with_view(|view| view.act(Action::Type(text)));
+        }
+    }
+
+    pub fn select_all_in_editor(&mut self) {
+        self.with_view(|view| view.act(Action::SelectAll));
+    }
+
+    pub fn click_in_editor(&mut self, column: f32, row: f32, clicks: i32, extend: bool) {
+        self.with_view(|view| {
+            view.act(Action::Click {
+                column: column.into(),
+                row: row.into(),
+                clicks,
+                extend,
+            })
+        });
+    }
+
+    pub fn scroll_editor(&mut self, lines: f32, columns: f32) {
+        self.with_view(|view| {
+            view.cancel();
+            view.scroll(lines.into(), columns.into());
+            Told::Nothing
+        });
+    }
+
+    /// To a part of the text, from 0 to 1.
+    pub fn scroll_editor_to(&mut self, part: f32, aside: bool) {
+        self.with_view(|view| {
+            if aside {
+                view.scroll_aside_to(part.into());
+                return Told::Nothing;
+            }
+            view.scroll_to(part.into())
+        });
+    }
+
+    pub fn find_in_editor(&mut self, wanted: &str, back: bool) {
+        self.state(|state| state.set_find_missing(false));
+        self.with_view(|view| view.find_next(wanted, back));
+    }
+
+    pub fn stop_waiting(&mut self) {
+        self.with_view(|view| {
+            view.cancel();
+            Told::Nothing
+        });
+    }
+
+    pub fn read_editor_aloud(&self) -> String {
+        let open = self.editor.open.as_ref();
+        open.map_or(String::new(), |open| open.view.read_aloud())
+    }
+
+    pub(super) fn editor_lines(&self) -> ModelRc<EditorLine> {
+        ModelRc::from(self.editor.lines.clone())
+    }
+
+    /// Draws what is in sight. Lines that are the same stay as they are.
+    fn show_text(&mut self) {
+        let Some(open) = &self.editor.open else {
+            return;
+        };
+        let (shown, paint) = (open.view.shown(), open.view.paint());
+        let document = &open.view.document;
+        let changed = document.is_changed();
+        let progress = if open.view.is_waiting() {
+            (document.progress() * 100.) as i32
+        } else {
+            -1
+        };
+        let is_here = document.is_here();
+        self.state(|state| {
+            state.set_editor_changed(changed);
+            state.set_editor_whole(is_here);
+            state.set_editor_progress(progress);
+            state.set_editor_revision(state.get_editor_revision().wrapping_add(1));
+            let (column, line) = paint
+                .cursor
+                .map_or((-1, -1), |(column, line)| (column as i32, line as i32));
+            state.set_editor_paint(EditorPaint {
+                column,
+                line,
+                hidden_line: paint.hidden_line as f32,
+                hidden_column: paint.hidden_column as f32,
+                down: paint.down.0 as f32,
+                down_size: paint.down.1 as f32,
+                aside: paint.aside.0 as f32,
+                aside_size: paint.aside.1 as f32,
+                digits: paint.digits as i32,
+                chosen: !open.view.selection().is_empty(),
+            });
+        });
+        let row = |row: &Row| EditorLine {
+            number: row.number.to_string().into(),
+            from: row.selected.start as i32,
+            to: row.selected.end as i32,
+            runs: ModelRc::new(VecModel::from_iter(row.runs.iter().map(|run| EditorRun {
+                column: run.column as i32,
+                columns: run.columns as i32,
+                text: (&run.text).into(),
+            }))),
+        };
+        let (lines, drawn) = (&self.editor.lines, &mut self.editor.drawn);
+        while lines.row_count() > shown.len() {
+            lines.remove(lines.row_count() - 1);
+        }
+        drawn.truncate(shown.len());
+        for (place, one) in shown.into_iter().enumerate() {
+            if place >= drawn.len() {
+                lines.push(row(&one));
+                drawn.push(one);
+            } else if drawn[place] != one {
+                lines.set_row_data(place, row(&one));
+                drawn[place] = one;
             }
         }
     }
 
+    // Saving
+
     /// Saves the text. `admin` does it through `sudo`, `anyway` over changes of others.
-    pub fn save_file(&mut self, text: String, anyway: bool, admin: bool, password: String) {
+    pub fn save_file(&mut self, anyway: bool, admin: bool, password: String) {
         let Some(open) = &mut self.editor.open else {
             return;
         };
-        if let Some(first) = &open.saving {
-            open.later = (*first != text).then_some(text);
+        if open.saving.is_some() {
+            open.later = true;
             return;
         }
         let Some(connection) = &self.connection else {
             return self.show_save_problem(SaveProblem::Gone, "");
         };
+        let document = &mut open.view.document;
+        let is_here = document.is_here();
+        // Nobody knows any more what the rest of the file would be.
+        if anyway && !is_here {
+            return;
+        }
         // The window does not offer it either.
         let admin = admin && self.settings.system_files;
         let rights = match (admin, password.is_empty()) {
@@ -150,14 +479,18 @@ impl Shell {
             (true, true) => Rights::Admin(None),
             (true, false) => Rights::Admin(Some(password)),
         };
-        self.link.save_text(
-            connection.clone(),
-            open.path.clone(),
-            edit::encode(&text, open.format),
-            (!anyway).then(|| open.version.clone()),
-            rights,
-        );
-        open.saving = Some(text);
+        let parts = document.parts(is_here && (anyway || document.kind().0 <= SMALL));
+        let sizes = parts.iter().map(|part| match part {
+            Part::Old { length, .. } => *length,
+            Part::New(bytes) => bytes.len() as u64,
+        });
+        open.saving = Some(sizes.sum());
+        // An answer would be about the old file.
+        open.reading = None;
+        let (connection, path) = (connection.clone(), open.path.clone());
+        let version = (!anyway).then(|| open.version.clone());
+        self.link
+            .save_text(connection, path, parts, version, rights);
         self.state(|state| {
             state.set_saving(true);
             state.set_save_problem(SaveProblem::None);
@@ -168,19 +501,22 @@ impl Shell {
         let Some(open) = &mut self.editor.open else {
             return;
         };
-        let Some(text) = open.saving.take() else {
+        let Some(size) = open.saving.take() else {
             return;
         };
-        let later = open.later.take();
+        let later = std::mem::take(&mut open.later);
+        open.view.document.stored(result.is_ok().then_some(size));
         if let Ok(version) = &result {
             open.version = version.clone();
         }
         self.state(|state| state.set_saving(false));
+        self.show_text();
         match result {
             Ok(_) => {
-                self.state(|state| state.set_editor_text(text.into()));
-                if let Some(later) = later {
-                    return self.save_file(later, false, false, String::new());
+                let open = self.editor.open.as_ref();
+                let is_changed = open.is_some_and(|open| open.view.document.is_changed());
+                if later && is_changed {
+                    return self.save_file(false, false, String::new());
                 }
                 self.refresh_files();
                 if let Some(next) = self.editor.next.take() {
@@ -203,6 +539,7 @@ impl Shell {
                 self.show_save_problem(problem, &reason);
             }
         }
+        self.read_on();
     }
 
     fn show_save_problem(&self, problem: SaveProblem, reason: &str) {
@@ -249,10 +586,13 @@ impl Shell {
     /// The answer to a save never comes when the connection is lost.
     pub(super) fn save_lost(&mut self) {
         self.editor.opening = None;
-        if let Some(open) = &mut self.editor.open
-            && open.saving.take().is_some()
-        {
-            open.later = None;
+        let Some(open) = &mut self.editor.open else {
+            return;
+        };
+        open.reading = None;
+        if open.saving.take().is_some() {
+            open.view.document.stored(None);
+            open.later = false;
             self.editor.next = None;
             self.state(|state| state.set_saving(false));
             self.show_save_problem(SaveProblem::Gone, "");
@@ -274,8 +614,8 @@ impl Shell {
     }
 
     /// The user wants to save first. What had to wait goes on once that has worked.
-    pub fn save_and_go_on(&mut self, text: String) {
-        self.save_file(text, false, false, String::new());
+    pub fn save_and_go_on(&mut self) {
+        self.save_file(false, false, String::new());
     }
 
     pub fn drop_and_go_on(&mut self) {
@@ -321,10 +661,10 @@ impl Shell {
         self.editor.opening = None;
         self.state(|state| {
             state.set_editor(EditorInfo::default());
-            state.set_editor_text("".into());
             state.set_editor_changed(false);
             state.set_saving(false);
             state.set_save_problem(SaveProblem::None);
+            state.set_read_problem(ReadProblem::None);
         });
     }
 
@@ -332,46 +672,7 @@ impl Shell {
     pub fn reload_file(&mut self) {
         if let (Some(open), Some(files)) = (&self.editor.open, &self.files) {
             self.editor.opening = Some(open.path.clone());
-            self.link.open_text(files.clone(), open.path.clone());
+            self.read_first(files.clone(), open.path.clone());
         }
-    }
-}
-
-/// Where the next occurrence starts and ends, in bytes as the text field counts them. Case does not
-/// matter for the letters of English; starts over at the end.
-pub fn find(text: &str, wanted: &str, from: usize, back: bool) -> Option<(usize, usize)> {
-    if wanted.is_empty() {
-        return None;
-    }
-    let (text, wanted) = (text.to_ascii_lowercase(), wanted.to_ascii_lowercase());
-    let from = (0..=from.min(text.len()))
-        .rev()
-        .find(|at| text.is_char_boundary(*at))?;
-    let start = if back {
-        text[..from].rfind(&wanted).or_else(|| text.rfind(&wanted))
-    } else {
-        text[from..]
-            .find(&wanted)
-            .map(|at| from + at)
-            .or_else(|| text.find(&wanted))
-    }?;
-    Some((start, start + wanted.len()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::find;
-
-    #[test]
-    fn finding() {
-        let text = "Żółw żółw Port port";
-        assert_eq!(find("Port port", "PORT", 0, false), Some((0, 4)));
-        assert_eq!(find("Port port", "PORT", 4, false), Some((5, 9)));
-        assert_eq!(find("Port port", "PORT", 9, false), Some((0, 4)));
-        assert_eq!(find("Port port", "port", 5, true), Some((0, 4)));
-        assert_eq!(find("Port port", "port", 0, true), Some((5, 9)));
-        assert!(find(text, "żółw", 1, false).is_some());
-        assert_eq!(find(text, "", 0, false), None);
-        assert_eq!(find(text, "x", 0, false), None);
     }
 }

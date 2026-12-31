@@ -9,7 +9,7 @@ use crate::{
 use inkeeper_core::{
     arrange,
     connection::{self, Connection, Failure},
-    edit::{self, NotOpened, NotSaved, Rights, Text, Version},
+    edit::{self, NotSaved, Part, Rights, Version},
     extract::{self, Place, extract, look},
     files::{self, Entry, Files, Problem},
     pack::{download_zip, pack, upload_packed},
@@ -36,7 +36,6 @@ pub enum Event {
     Files(Result<(Arc<Files>, Vec<u8>), Problem>),
     /// The number tells which job has ended.
     Worked(u64, Outcome),
-    Opened(Vec<u8>, Result<Text, NotOpened>),
     Saved(Result<Version, NotSaved>),
     Listed(u32, u64, Result<Vec<Entry>, Problem>),
     Changed(Changed),
@@ -223,25 +222,17 @@ impl Link {
         });
     }
 
-    pub fn open_text(&self, files: Arc<Files>, path: Vec<u8>) {
-        let post = self.poster();
-        self.runtime.spawn(async move {
-            let result = edit::open(&files, &path).await;
-            post(Event::Opened(path, result));
-        });
-    }
-
     pub fn save_text(
         &self,
         connection: Arc<Connection>,
         path: Vec<u8>,
-        bytes: Vec<u8>,
+        parts: Vec<Part>,
         version: Option<Version>,
         rights: Rights,
     ) {
         let post = self.poster();
         self.runtime.spawn(async move {
-            let saved = edit::save(&connection, &path, &bytes, version.as_ref(), &rights);
+            let saved = edit::save_parts(&connection, &path, &parts, version.as_ref(), &rights);
             post(Event::Saved(saved.await));
         });
     }

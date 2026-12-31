@@ -579,9 +579,6 @@ msgstr "Wysłano"
 msgid "Uploading {}"
 msgstr "Wysyłanie {}"
 
-msgid "{} is larger than 1 MB. Download it to work with it."
-msgstr "{} ma ponad 1 MB. Pobierz go, aby z nim pracować."
-
 msgid "{} is not a text in UTF-8."
 msgstr "{} nie jest tekstem w UTF-8."
 
@@ -1571,3 +1568,21 @@ msgstr "Kopie usuniętych serwerów…"
 
 msgid "The world, mods, plugins and settings stay as they are, and so does the version of Minecraft."
 msgstr "Świat, mody, wtyczki i ustawienia zostają bez zmian, tak samo wersja Minecrafta."
+
+msgid "This part of the file is not UTF-8. It stays as it is, because a change would damage it."
+msgstr "Ta część pliku nie jest zapisana w UTF-8. Zostaje bez zmian, bo zmiana by ją uszkodziła."
+
+msgid "The clipboard gets no more than 16 MB. Download the file instead."
+msgstr "Do schowka trafia najwyżej 16 MB. Zamiast tego pobierz plik."
+
+msgid "The rest cannot be read: the file on the server was changed after you opened it."
+msgstr "Nie można wczytać reszty: plik na serwerze zmienił się po otwarciu."
+
+msgid "The rest cannot be read: {}"
+msgstr "Nie można wczytać reszty: {}"
+
+msgid "Reading… {}%"
+msgstr "Wczytywanie… {}%"
+
+msgid "Cut"
+msgstr "Wytnij"

@@ -1112,6 +1112,20 @@ def window_editor(env):
     window.shows(content("other.txt"), "TextInput")
     assert note.read_bytes() == b"xone\r\n2\ty\r\n"
 
+    # Escape leaves the question, and a later save does not close the file.
+    window.key("o")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.key(window.ESCAPE)
+    window.hides("Save the changes?", "Groupbox")
+    window.key(window.BACKSPACE)
+    window.key("O")
+    window.shortcut("s")
+    window.wait(lambda: other.read_text() == "Oother")
+    window.key(window.BACKSPACE)
+    window.shortcut("s")
+    window.wait(lambda: other.read_text() == "other")
+
     # A lost connection keeps the text.
     window.click(content("other.txt"), "TextInput")
     window.shortcut("a")
@@ -1158,6 +1172,61 @@ def window_editor_slow(env):
     window.inside("Save the changes?").click("Save")
     window.wait(lambda: note.read_text() == "bcdea", 20)
     window.wait(lambda: not window.all(content("note.txt"), "TextInput"), 20)
+
+    # A save that ends while the question is open answers it.
+    menu(window, "note.txt", "Edit")
+    window.wait(lambda: window.all(content("note.txt"), "TextInput"), 20)
+    window.key("f")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.wait(lambda: not window.all("Save the changes?", "Groupbox"), 20)
+    window.hides(content("note.txt"), "TextInput")
+    assert note.read_text() == "fbcdea"
+
+
+@case
+def window_editor_large(env):
+    """A file of any size opens at once and is read further where the user goes. Saving sends the changes
+    and leaves the rest as it was, even what is no text. A file that became another one is noticed."""
+    log = env.files / "big.log"
+    lines = [b"line %d of a large file, which has many of them" % number for number in range(1_000_000)]
+    lines[500_000] = b"no text: \xbf\xff"
+    text = b"\n".join(lines)
+    log.write_bytes(text)
+    window, _, _ = with_files(env)
+    menu(window, "big.log", "Edit")
+    window.wait(lambda: "line 7 of" in window.value(content("big.log"), "TextInput"), 5)
+    window.shortcut(window.END)
+    window.wait(lambda: "line 999999 of" in window.value(content("big.log"), "TextInput"), 60)
+    window.key("!")
+    window.shortcut(window.HOME)
+    window.key("?")
+    window.shortcut("s")
+    window.wait(lambda: log.stat().st_size == len(text) + 2, 30)
+    window.hides("Saving…")
+    window.hides("Not saved")
+    assert log.read_bytes() == b"?" + text + b"!"
+
+    # What is searched may have been given back long ago.
+    window.shortcut("f")
+    window.type("Find in this file", "line 700123 of")
+    window.key(window.RETURN)
+    window.wait(lambda: "line 700123 of" in window.value(content("big.log"), "TextInput"), 60)
+    window.key(window.ESCAPE)
+    window.key("X")
+    window.shortcut("z")
+    window.hides("Not saved")
+
+    window.click("Close file")
+    menu(window, "big.log", "Edit")
+    window.shows(content("big.log"), "TextInput")
+    log.write_bytes(b"a new one")
+    window.shortcut(window.END)
+    window.shows("The rest cannot be read: the file on the server was changed after you opened it.", "Groupbox")
+    window.click("Open again")
+    window.wait(lambda: window.value(content("big.log"), "TextInput") == "a new one")
 
 
 SUDO = """#!/bin/sh
