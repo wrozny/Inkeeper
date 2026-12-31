@@ -1,9 +1,14 @@
-//! Drags files of the server out of the window, for example into a folder of the Explorer.
+//! Drags files of the server out of the window, for example into a folder of the Explorer, and offers
+//! those that were copied to whoever pastes them.
 //!
 //! Where they are dropped decides how they get there. The desktop and the windows of the Explorer show
 //! a folder, so nothing is handed over: Inkeeper asks and then copies by itself. Any other program is
 //! offered files that do not exist on this computer yet: their names first, and what is in them only
 //! once they are dropped and the user has agreed. A folder is offered as a zip.
+//!
+//! In the clipboard it is the same, only that nobody asks, because whoever pastes has decided already, and
+//! that a folder is offered with everything in it: the Explorer cuts files down to the size it was told, and
+//! that of a zip is not known before.
 //!
 //! All of it happens on a thread of its own, because the other program asks that thread for every part
 //! of a file, and the window has to stay quick meanwhile.
@@ -14,7 +19,7 @@ use crate::{
 };
 use inkeeper_core::{
     connection::Connection,
-    files::{Entry, Files},
+    files::{Entry, Files, Problem},
     pack::send_zip,
     stream::{self, Item},
     transfer::Progress,
@@ -24,17 +29,22 @@ use std::{
     io::{self, Write},
     mem::ManuallyDrop,
     rc::Rc,
-    sync::{Arc, Mutex, OnceLock, mpsc},
-    time::Duration,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 use tokio::runtime::Handle;
 use windows::Win32::{
     Foundation::{
         DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
-        E_NOTIMPL, E_POINTER, ERROR_CANCELLED, FILETIME, GlobalFree, HGLOBAL, LPARAM,
-        OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_READFAULT, WPARAM,
+        E_NOTIMPL, E_POINTER, ERROR_CANCELLED, ERROR_FILENAME_EXCED_RANGE, FILETIME, GlobalFree,
+        HGLOBAL, LPARAM, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK, STG_E_ACCESSDENIED,
+        STG_E_READFAULT, WPARAM,
     },
-    Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+    Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
     System::{
         Com::{
             DVASPECT_CONTENT, FORMATETC, IAdviseSink, IBindCtx, IDataObject, IDataObject_Impl,
@@ -46,7 +56,7 @@ use windows::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         Ole::{
             DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource,
-            IDropSource_Impl, OleInitialize,
+            IDropSource_Impl, OleInitialize, OleSetClipboard,
         },
         SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         Threading::{AttachThreadInput, GetCurrentThreadId},
@@ -77,33 +87,70 @@ pub struct Source {
     pub files: Dragged,
 }
 
-/// The thread for dragging, and what it shall drag for which thread of a window.
+enum Order {
+    /// For this thread of a window.
+    Drag(Source, u32),
+    /// Into the clipboard.
+    Offer(Source),
+    /// Out of it again, if they are still there.
+    TakeBack,
+    /// Tells when everything before it is done.
+    Tell(mpsc::Sender<()>),
+}
+
+/// The thread for dragging, and what it shall do.
 struct Dragger {
     id: u32,
-    orders: Mutex<mpsc::Sender<(Source, u32)>>,
+    orders: Mutex<mpsc::Sender<Order>>,
+}
+
+static DRAGGER: OnceLock<Option<Dragger>> = OnceLock::new();
+/// Copied files that are on their way into the clipboard.
+static OFFERING: AtomicUsize = AtomicUsize::new(0);
+
+fn order(order: Order) {
+    let Some(dragger) = DRAGGER.get_or_init(dragger) else {
+        return;
+    };
+    if dragger.orders.lock().unwrap().send(order).is_ok() {
+        let _ = unsafe { PostThreadMessageW(dragger.id, WM_APP, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Has to be called on the thread of the window while the left button is down.
 pub fn start(source: Source) {
-    static DRAGGER: OnceLock<Option<Dragger>> = OnceLock::new();
-    let Some(dragger) = DRAGGER.get_or_init(dragger) else {
-        return;
-    };
-    let window = unsafe { GetCurrentThreadId() };
-    if dragger
-        .orders
-        .lock()
-        .unwrap()
-        .send((source, window))
-        .is_ok()
-    {
-        let _ = unsafe { PostThreadMessageW(dragger.id, WM_APP, WPARAM(0), LPARAM(0)) };
+    order(Order::Drag(source, unsafe { GetCurrentThreadId() }));
+}
+
+/// Puts files into the clipboard, instead of whatever is there.
+pub fn offer(source: Source) {
+    OFFERING.fetch_add(1, Ordering::AcqRel);
+    order(Order::Offer(source));
+}
+
+pub fn take_back() {
+    order(Order::TakeBack);
+}
+
+/// Whether the clipboard still has what was offered, when this thread has filled it last.
+pub fn is_offered_by(thread: u32) -> bool {
+    let dragger = DRAGGER.get().and_then(Option::as_ref);
+    OFFERING.load(Ordering::Acquire) > 0 || dragger.is_some_and(|one| one.id == thread)
+}
+
+/// Before the program ends: nothing may stay in the clipboard that only this program could deliver.
+pub fn finish() {
+    if DRAGGER.get().is_some() {
+        let (sender, done) = mpsc::channel();
+        order(Order::Tell(sender));
+        // Somebody may just be pasting, and that can take long.
+        let _ = done.recv_timeout(Duration::from_millis(500));
     }
 }
 
 /// Starts the thread, which stays until the program ends.
 fn dragger() -> Option<Dragger> {
-    let (orders, received) = mpsc::channel::<(Source, u32)>();
+    let (orders, received) = mpsc::channel::<Order>();
     let (started, id) = mpsc::channel();
     std::thread::spawn(move || unsafe {
         if OleInitialize(None).is_err() {
@@ -113,15 +160,32 @@ fn dragger() -> Option<Dragger> {
         // Asking for messages gives the thread a queue, without which it would get none.
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
         let _ = started.send(GetCurrentThreadId());
+        let mut offered: Option<IDataObject> = None;
         // The Explorer goes on reading after the drop, and its questions come as messages as well.
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.hwnd.is_invalid() && message.message == WM_APP {
-                while let Ok((source, window)) = received.try_recv() {
-                    drag(source, window);
-                }
-            } else {
+            if !message.hwnd.is_invalid() || message.message != WM_APP {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            // After every message, because a drag takes those away that come with an order.
+            while let Ok(order) = received.try_recv() {
+                match order {
+                    Order::Drag(source, window) => drag(source, window),
+                    Order::Offer(source) => {
+                        offered = put_into_clipboard(source);
+                        OFFERING.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    Order::TakeBack => {
+                        if offered.take().is_some()
+                            && crate::clipboard::owner() == GetCurrentThreadId()
+                        {
+                            let _ = OleSetClipboard(None);
+                        }
+                    }
+                    Order::Tell(done) => {
+                        let _ = done.send(());
+                    }
+                }
             }
         }
     });
@@ -131,33 +195,43 @@ fn dragger() -> Option<Dragger> {
     })
 }
 
-unsafe fn drag(source: Source, window: u32) {
-    let (opened, files) = mpsc::sync_channel(1);
+fn put_into_clipboard(source: Source) -> Option<IDataObject> {
+    let data = data(source, Rc::default(), true);
+    // Only one program at a time can open it, and some look into it whenever it changes.
+    for _ in 0..10 {
+        if unsafe { OleSetClipboard(&data) }.is_ok() {
+            return Some(data);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    None
+}
+
+fn data(source: Source, end: Rc<End>, copied: bool) -> IDataObject {
     let Source {
         runtime,
         connection,
-        id,
-        files: dragged,
+        files,
+        ..
     } = source;
-    // This takes a moment, so it begins while the pointer is still on its way.
-    let opening = connection.clone();
-    runtime.spawn(async move {
-        if let Ok(files) = Files::open(&opening).await {
-            let _ = opened.send(Arc::new(files));
-        }
-    });
-    let end = Rc::new(End::default());
-    let data: IDataObject = Data {
+    Data {
+        way: RefCell::new(Way::open(&runtime, connection)),
         runtime,
-        connection,
-        files: RefCell::new(Err(files)),
-        dragged: dragged.clone(),
-        end: end.clone(),
+        dragged: RefCell::new(files),
+        end,
+        copied,
+        inside: RefCell::default(),
         descriptor: unsafe { RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW) } as u16,
         contents: unsafe { RegisterClipboardFormatW(CFSTR_FILECONTENTS) } as u16,
-        busy: Cell::new(false),
+        busy: Cell::default(),
     }
-    .into();
+    .into()
+}
+
+unsafe fn drag(source: Source, window: u32) {
+    let (id, dragged) = (source.id, source.files.clone());
+    let end = Rc::new(End::default());
+    let data = data(source, end.clone(), false);
     let button: IDropSource = Button { end: end.clone() }.into();
     unsafe {
         // Shares the mouse with the window, where the button went down.
@@ -223,31 +297,105 @@ impl IDropSource_Impl for Button_Impl {
     }
 }
 
+/// The way to the files of the server. It takes a moment to open, so it begins before anybody asks.
+struct Way {
+    connection: Arc<Connection>,
+    files: std::result::Result<Arc<Files>, mpsc::Receiver<Arc<Files>>>,
+}
+
+impl Way {
+    fn open(runtime: &Handle, connection: Arc<Connection>) -> Self {
+        let (opened, files) = mpsc::sync_channel(1);
+        let opening = connection.clone();
+        runtime.spawn(async move {
+            if let Ok(files) = Files::open(&opening).await {
+                let _ = opened.send(Arc::new(files));
+            }
+        });
+        Self {
+            connection,
+            files: Err(files),
+        }
+    }
+}
+
+/// What was found last in the copied files.
+struct Inside {
+    items: Vec<Item>,
+    when: Instant,
+    /// A large folder needs its time, and is not looked through anew for every question.
+    took: Duration,
+}
+
 #[implement(IDataObject, IDataObjectAsyncCapability)]
 struct Data {
     runtime: Handle,
-    connection: Arc<Connection>,
-    /// Where the way to the files comes from, until somebody has asked for it.
-    files: RefCell<std::result::Result<Arc<Files>, mpsc::Receiver<Arc<Files>>>>,
-    dragged: Dragged,
+    way: RefCell<Way>,
+    dragged: RefCell<Dragged>,
     end: Rc<End>,
+    /// They are in the clipboard, where they can be for hours.
+    copied: bool,
+    inside: RefCell<Option<Inside>>,
     descriptor: u16,
     contents: u16,
-    busy: Cell<bool>,
+    /// Since when somebody has been copying in the background.
+    busy: Cell<Option<Instant>>,
 }
 
 impl Data {
     /// Waits for the way to the files if it is not open yet.
-    fn files(&self) -> Result<Arc<Files>> {
-        let mut files = self.files.borrow_mut();
-        if let Err(coming) = &*files {
-            let opened = coming.recv().map_err(|_| STG_E_READFAULT)?;
-            *files = Ok(opened);
+    fn way(&self) -> Result<(Arc<Connection>, Arc<Files>)> {
+        let mut way = self.way.borrow_mut();
+        if self.copied && way.connection.is_over() {
+            // The window may be connected again.
+            let (sender, answer) = mpsc::channel();
+            let _ = slint::invoke_from_event_loop(move || {
+                let _ = sender.send(with_shell(|shell| shell.connection_now()));
+            });
+            let connection = answer.recv().ok().flatten().ok_or(STG_E_READFAULT)?;
+            *way = Way::open(&self.runtime, connection);
         }
-        match &*files {
-            Ok(files) => Ok(files.clone()),
-            Err(_) => Err(STG_E_READFAULT.into()),
+        let files = match &way.files {
+            Ok(files) => files.clone(),
+            Err(coming) => coming.recv().map_err(|_| STG_E_READFAULT)?,
+        };
+        way.files = Ok(files.clone());
+        Ok((way.connection.clone(), files))
+    }
+
+    /// Everything that was copied, as it is now. It may have changed since, and whoever pastes relies on the
+    /// sizes. Some programs ask several times in a row, and while one is pasting, the order has to stay.
+    fn look(&self) -> Result<()> {
+        let mut inside = self.inside.borrow_mut();
+        if let Some(Inside { when, took, .. }) = &*inside {
+            let in_use = self.busy.get().is_some_and(|since| since <= *when);
+            if in_use || when.elapsed() < Duration::from_secs(1).max(*took * 4) {
+                return Ok(());
+            }
         }
+        let start = Instant::now();
+        let (_, files) = self.way()?;
+        let mut copied = self.dragged.borrow_mut();
+        let items = self.runtime.block_on(async {
+            files.refresh(&mut copied).await;
+            let mut items = Vec::new();
+            for (path, entry) in copied.iter() {
+                items.extend(stream::items(&files, path, entry).await?);
+            }
+            Ok::<_, Problem>(items)
+        });
+        let items = items.map_err(|_| STG_E_READFAULT)?;
+        // Windows has no room for more, and part of a name would be another file.
+        let is_long = |item: &Item| item.place.join("\\").encode_utf16().count() > 259;
+        if items.iter().any(is_long) {
+            return Err(HRESULT::from_win32(ERROR_FILENAME_EXCED_RANGE.0).into());
+        }
+        *inside = Some(Inside {
+            items,
+            when: Instant::now(),
+            took: start.elapsed(),
+        });
+        Ok(())
     }
 
     /// The names may be read while the pointer is on its way. After the drop the user has to agree,
@@ -260,7 +408,7 @@ impl Data {
             return allowed;
         }
         let (sender, answer) = mpsc::channel();
-        let dragged = self.dragged.clone();
+        let dragged = self.dragged.borrow().clone();
         let _ = slint::invoke_from_event_loop(move || {
             crate::come_to_front();
             with_shell(|shell| shell.hand_over(&dragged, sender));
@@ -335,12 +483,16 @@ fn descriptors(items: &[Item]) -> Result<HGLOBAL> {
 
 fn descriptor(item: &Item) -> FILEDESCRIPTORW {
     let mut about = FILEDESCRIPTORW {
-        dwFileAttributes: FILE_ATTRIBUTE_NORMAL.0,
+        dwFileAttributes: if item.folder {
+            FILE_ATTRIBUTE_DIRECTORY.0
+        } else {
+            FILE_ATTRIBUTE_NORMAL.0
+        },
         ..Default::default()
     };
     let mut flags = FD_ATTRIBUTES.0 | FD_PROGRESSUI.0 | FD_UNICODE.0;
     // Those the system makes up in `/proc` claim to be empty, and a zip is not made yet.
-    if item.size > 0 {
+    if item.size > 0 && !item.folder {
         flags |= FD_FILESIZE.0;
         about.nFileSizeHigh = (item.size >> 32) as u32;
         about.nFileSizeLow = item.size as u32;
@@ -374,17 +526,31 @@ impl IDataObject_Impl for Data_Impl {
             return Err(HRESULT::from_win32(ERROR_CANCELLED.0).into());
         }
         let (tymed, u) = if wanted.cfFormat == self.descriptor {
-            let items = self.dragged.iter();
-            let items: Vec<Item> = items
-                .map(|(path, entry)| stream::one(path, entry))
-                .collect();
-            let memory = descriptors(&items)?;
+            let memory = if self.copied {
+                self.look()?;
+                let inside = self.inside.borrow();
+                descriptors(inside.as_ref().map_or(&[], |one| &one.items))?
+            } else {
+                let dragged = self.dragged.borrow();
+                let items = dragged.iter().map(|(path, entry)| stream::one(path, entry));
+                descriptors(&items.collect::<Vec<_>>())?
+            };
             (TYMED_HGLOBAL, STGMEDIUM_0 { hGlobal: memory })
         } else {
-            let file = self.dragged.get(wanted.lindex.max(0) as usize);
-            let (path, entry) = file.ok_or(DV_E_FORMATETC)?.clone();
-            let connection = self.connection.clone();
-            let stream = Content::read(&self.runtime, connection, self.files()?, path, entry);
+            let place = wanted.lindex.max(0) as usize;
+            let (item, zipped) = if self.copied {
+                let inside = self.inside.borrow();
+                let item = (inside.as_ref()).and_then(|one| one.items.get(place));
+                let item = item.filter(|item| !item.folder);
+                (item.ok_or(DV_E_FORMATETC)?.clone(), None)
+            } else {
+                let dragged = self.dragged.borrow();
+                let (path, entry) = dragged.get(place).ok_or(DV_E_FORMATETC)?;
+                let zipped = entry.folder.then(|| entry.clone());
+                (stream::one(path, entry), zipped)
+            };
+            let (connection, files) = self.way()?;
+            let stream = Content::read(&self.runtime, connection, files, item, zipped);
             let pstm = ManuallyDrop::new(Some(stream));
             (TYMED_ISTREAM, STGMEDIUM_0 { pstm })
         };
@@ -450,16 +616,16 @@ impl IDataObjectAsyncCapability_Impl for Data_Impl {
     }
 
     fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
-        self.busy.set(true);
+        self.busy.set(Some(Instant::now()));
         Ok(())
     }
 
     fn InOperation(&self) -> Result<BOOL> {
-        Ok(self.busy.get().into())
+        Ok(self.busy.get().is_some().into())
     }
 
     fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, _: u32) -> Result<()> {
-        self.busy.set(false);
+        self.busy.set(None);
         Ok(())
     }
 }
@@ -499,17 +665,16 @@ impl Content {
         runtime: &Handle,
         connection: Arc<Connection>,
         files: Arc<Files>,
-        path: Vec<u8>,
-        entry: Entry,
+        item: Item,
+        zipped: Option<Entry>,
     ) -> IStream {
         let (sender, parts) = mpsc::sync_channel(16);
-        let item = stream::one(&path, &entry);
         let size = item.size;
         runtime.spawn(async move {
             let to = Sender(sender.clone());
             let progress = Progress::default();
-            let is_whole = if entry.folder {
-                let sent = send_zip(&connection, &files, &path, &entry, to, &progress);
+            let is_whole = if let Some(entry) = zipped {
+                let sent = send_zip(&connection, &files, &item.path, &entry, to, &progress);
                 sent.await.is_ok()
             } else {
                 stream::read(&files, &item, to).await.is_ok()

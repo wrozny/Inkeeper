@@ -1,8 +1,9 @@
-//! Makes, renames and moves files on a server. Nothing that exists is ever replaced.
+//! Makes, renames, moves and copies files on a server. Nothing that exists is ever replaced.
 
 use crate::{
     command,
     connection::Connection,
+    extract::{self, after},
     files::{self, Files, Problem},
 };
 
@@ -109,6 +110,74 @@ export LC_ALL=C
 [ ! -e "$2" ] && [ ! -L "$2" ] || exit 91
 exec mv -- "$1" "$2" < /dev/null
 "#;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotCopied {
+    /// This one is not there any more.
+    Missing(Vec<u8>),
+    /// This folder cannot go into itself.
+    Inside(Vec<u8>),
+    Denied,
+    DiskFull,
+    Other(String),
+    /// The connection is lost.
+    Gone(String),
+}
+
+/// Each copy grows under a name of its own and gets the right one at the end, so that nobody ever finds
+/// half of one.
+const COPY: &str = r#"
+folder=${1%/}
+shift
+draft=$folder/.$$.inkeeper-part
+for one; do
+  if [ ! -e "$one" ] && [ ! -L "$one" ]; then printf 'missing:%s' "$one"; exit 91; fi
+  kind=file
+  [ -d "$one" ] && [ ! -L "$one" ] && kind=folder
+  watched cp -a -- "$one" "$draft" || { status=$?; rm -rf -- "$draft"; exit $status; }
+  free "$folder/" "${one##*/}" $kind
+  mv -- "$draft" "$place" || exit 1
+done
+printf 'copied:%s' "$place"
+"#;
+
+/// Copies files and folders of the server into one of its folders, links as links and with their rights.
+/// One whose name is taken gets a number. Returns the path of the last copy. Dropping this stops it.
+pub async fn copy_into(
+    connection: &Connection,
+    paths: &[Vec<u8>],
+    folder: &[u8],
+) -> Result<Vec<u8>, NotCopied> {
+    let gone = |problem: Problem| match problem {
+        Problem::Gone(reason) | Problem::Other(reason) => NotCopied::Gone(reason),
+        problem => NotCopied::Other(format!("{problem:?}")),
+    };
+    let files = Files::open(connection).await.map_err(gone)?;
+    let real = files.real_path(folder).await.map_err(gone)?;
+    for path in paths {
+        // A missing one is noticed below. A link to a folder is copied as a link, so it may go anywhere.
+        let is_folder = files.is_folder_itself(path).await == Ok(true);
+        if is_folder && is_inside(&real, &files.real_path(path).await.map_err(gone)?) {
+            return Err(NotCopied::Inside(path.clone()));
+        }
+    }
+    let mut words = vec![folder];
+    words.extend(paths.iter().map(Vec::as_slice));
+    let line = command::script(&[command::HELPERS, COPY].concat(), &words);
+    let output = command::run(connection, &line, None, command::LIMIT).await;
+    let output = output.map_err(|error| NotCopied::Gone(error.to_string()))?;
+    if let (Some(0), Some(path)) = (output.status, after(&output.out, b"copied:")) {
+        return Ok(path.to_vec());
+    }
+    if let (Some(91), Some(path)) = (output.status, after(&output.out, b"missing:")) {
+        return Err(NotCopied::Missing(path.to_vec()));
+    }
+    Err(match extract::failure(output.status, &output.errors) {
+        extract::Failure::Denied => NotCopied::Denied,
+        extract::Failure::DiskFull => NotCopied::DiskFull,
+        _ => NotCopied::Other(String::from_utf8_lossy(&output.errors).trim().to_owned()),
+    })
+}
 
 /// Whether a path is this folder or below it.
 pub fn is_inside(path: &[u8], folder: &[u8]) -> bool {

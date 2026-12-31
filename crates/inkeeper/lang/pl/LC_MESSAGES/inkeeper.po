@@ -546,9 +546,6 @@ msgstr "Terminal (Ctrl+`)"
 msgid "Terminal {}"
 msgstr "Terminal {}"
 
-msgid "The connection to the server was closed before all files were done."
-msgstr "Połączenie z serwerem zostało zamknięte, zanim skończono wszystkie pliki."
-
 msgid "The connection was lost while unpacking {}"
 msgstr "Utracono połączenie podczas wypakowywania {}"
 
@@ -581,9 +578,6 @@ msgstr "Wysłano"
 
 msgid "Uploading {}"
 msgstr "Wysyłanie {}"
-
-msgid "{} is larger than 1 MB. Download it to work with it."
-msgstr "{} ma ponad 1 MB. Pobierz go, aby z nim pracować."
 
 msgid "{} is not a text in UTF-8."
 msgstr "{} nie jest tekstem w UTF-8."
@@ -966,9 +960,6 @@ msgstr "Nie można pobrać listy wersji. Czy ten komputer ma internet?"
 msgid "Search modpacks"
 msgstr "Szukaj paczek modów"
 
-msgid "Memory"
-msgstr "Pamięć"
-
 msgid "I accept the terms of Minecraft: aka.ms/MinecraftEULA"
 msgstr "Akceptuję warunki Minecrafta: aka.ms/MinecraftEULA"
 
@@ -1107,9 +1098,6 @@ msgstr "Zainstalowana"
 msgid "The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away."
 msgstr "Świat, dodane przez ciebie mody i zmienione przez ciebie pliki zostają bez zmian. Usunięte przez ciebie mody nie wracają."
 
-msgid "The version before is kept as a complete copy in the folder minecraft/backups. It takes as much room as now, until you delete it."
-msgstr "Poprzednia wersja zostaje jako pełna kopia w folderze minecraft/backups. Zajmuje tyle miejsca co teraz, dopóki jej nie usuniesz."
-
 msgid "The server stops for a moment while your files are copied, and all players are disconnected. Then it starts again by itself."
 msgstr "Na czas kopiowania twoich plików serwer się zatrzyma i rozłączy wszystkich graczy. Potem sam ruszy ponownie."
 
@@ -1181,9 +1169,6 @@ msgstr "Świat, mody i wszystkie ustawienia zostaną usunięte. Nie ma kosza, z 
 
 msgid "The server is stopped before, and all players are disconnected."
 msgstr "Serwer zostanie najpierw wyłączony, a wszyscy gracze rozłączeni."
-
-msgid "Copies of earlier versions in the folder minecraft/backups stay."
-msgstr "Kopie wcześniejszych wersji w folderze minecraft/backups zostają."
 
 msgid "Delete service…"
 msgstr "Usuń serwis…"
@@ -1445,3 +1430,159 @@ msgstr "Dodaj stronę"
 
 msgid "example.com"
 msgstr "example.com"
+
+msgid "Memory (GB)"
+msgstr "Pamięć (GB)"
+
+msgid "At least 1"
+msgstr "Co najmniej 1"
+
+msgid "This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended."
+msgstr "Ten serwer ma {} GB pamięci, a część potrzebuje też system. Jeśli Minecraft zajmie więcej, niż zostanie, zacznie bardzo zwalniać albo zostanie zamknięty."
+
+msgid "Not copied"
+msgstr "Nie skopiowano"
+
+msgid "No permission to read all of it or to write to the folder:\n{}"
+msgstr "Brak uprawnień, żeby wszystko odczytać albo zapisać w folderze:\n{}"
+
+msgid "The connection was lost while copying {}"
+msgstr "Utracono połączenie podczas kopiowania {}"
+
+msgid "Copying on the server…"
+msgstr "Kopiowanie na serwerze…"
+
+msgid "Copying {}"
+msgstr "Kopiowanie {}"
+
+msgid "Close Inkeeper?"
+msgstr "Zamknąć Inkeepera?"
+
+msgid "Leave this server?"
+msgstr "Opuścić ten serwer?"
+
+msgid "This is still running and will be stopped:"
+msgstr "To jeszcze działa i zostanie przerwane:"
+
+msgid "“{}” in a terminal"
+msgstr "„{}” w terminalu"
+
+msgid "and {} more"
+msgstr "i jeszcze {}"
+
+msgid "The server does not tell whether programs are running in the terminals. They would be stopped."
+msgstr "Serwer nie mówi, czy w terminalach działają jakieś programy. Zostałyby przerwane."
+
+msgid "Stay"
+msgstr "Zostań"
+
+msgid "Close anyway"
+msgstr "Zamknij mimo to"
+
+msgid "Making a copy of {}"
+msgstr "Kopia serwera {}"
+
+msgid "Copy made"
+msgstr "Kopia zrobiona"
+
+msgid "No copy made"
+msgstr "Nie zrobiono kopii"
+
+msgid "Copy restored"
+msgstr "Kopia przywrócona"
+
+msgid "Copy not restored"
+msgstr "Nie przywrócono kopii"
+
+msgid "It is in the options of {} under Copies."
+msgstr "Jest w opcjach serwera {}, na karcie Kopie."
+
+msgid "{} is as it was then. The state before is a copy now."
+msgstr "{} jest taki jak wtedy. Poprzedni stan jest teraz kopią."
+
+msgid "{0}, {1}"
+msgstr "{0}, {1}"
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "Restore…"
+msgstr "Przywróć…"
+
+msgid "Delete copy…"
+msgstr "Usuń kopię…"
+
+msgid "{0} in total"
+msgstr "Razem {0}"
+
+msgid "Copying… {}%"
+msgstr "Kopiowanie… {}%"
+
+msgid "Copying…"
+msgstr "Kopiowanie…"
+
+msgid "Make a copy now"
+msgstr "Zrób kopię teraz"
+
+msgid "There are no copies any more"
+msgstr "Nie ma już żadnych kopii"
+
+msgid "There are no copies yet. Each change of the version leaves one behind."
+msgstr "Nie ma jeszcze kopii. Każda zmiana wersji zostawia jedną."
+
+msgid "The copy from {} is deleted for good. There is no recycle bin to get it back from."
+msgstr "Kopia z {} zostanie trwale usunięta. Nie ma kosza, z którego dałoby się ją odzyskać."
+
+msgid "The copy from {} takes the place of the server, world included. How it is now becomes a copy."
+msgstr "Kopia z {} zajmie miejsce serwera, razem ze światem. Obecny stan stanie się kopią."
+
+msgid "The server stops, and all players are disconnected. The copy from {} takes its place, world included, and starts again. How it is now becomes a copy."
+msgstr "Serwer się zatrzyma i rozłączy wszystkich graczy. Kopia z {} zajmie jego miejsce, razem ze światem, i uruchomi się. Obecny stan stanie się kopią."
+
+msgid "Copies to keep"
+msgstr "Ile kopii trzymać"
+
+msgid "all"
+msgstr "wszystkie"
+
+msgid "Save and delete the oldest: {}"
+msgstr "Zapisz i usuń najstarsze: {}"
+
+msgid "Restore copy"
+msgstr "Przywróć kopię"
+
+msgid "Copies"
+msgstr "Kopie"
+
+msgid "Its copies stay. They can be deleted under Services afterwards."
+msgstr "Jego kopie zostają. Potem można je usunąć w oknie Serwisy."
+
+msgid "The version before is kept as a complete copy, which takes as much room as now. It can be restored and deleted under Copies."
+msgstr "Poprzednia wersja zostaje jako pełna kopia i zajmuje tyle miejsca, co teraz. Można ją przywrócić i usunąć na karcie Kopie."
+
+msgid "Copies of deleted servers"
+msgstr "Kopie usuniętych serwerów"
+
+msgid "Copies of deleted servers…"
+msgstr "Kopie usuniętych serwerów…"
+
+msgid "The world, mods, plugins and settings stay as they are, and so does the version of Minecraft."
+msgstr "Świat, mody, wtyczki i ustawienia zostają bez zmian, tak samo wersja Minecrafta."
+
+msgid "This part of the file is not UTF-8. It stays as it is, because a change would damage it."
+msgstr "Ta część pliku nie jest zapisana w UTF-8. Zostaje bez zmian, bo zmiana by ją uszkodziła."
+
+msgid "The clipboard gets no more than 16 MB. Download the file instead."
+msgstr "Do schowka trafia najwyżej 16 MB. Zamiast tego pobierz plik."
+
+msgid "The rest cannot be read: the file on the server was changed after you opened it."
+msgstr "Nie można wczytać reszty: plik na serwerze zmienił się po otwarciu."
+
+msgid "The rest cannot be read: {}"
+msgstr "Nie można wczytać reszty: {}"
+
+msgid "Reading… {}%"
+msgstr "Wczytywanie… {}%"
+
+msgid "Cut"
+msgstr "Wytnij"

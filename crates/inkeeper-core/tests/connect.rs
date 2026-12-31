@@ -1,9 +1,9 @@
 //! Connecting to a real SSH server on this computer. Needs `ssh-keygen`, which is part of Windows.
 
 use inkeeper_core::{
-    arrange::{self, Failure as NotMoved},
+    arrange::{self, Failure as NotMoved, NotCopied},
     connection::{Connection, Failure, connect},
-    edit::{self, NotSaved, Rights},
+    edit::{self, NotSaved, Part, Rights},
     extract::{self, Place, extract, look},
     files::{self, Files, Problem},
     host_keys, key_files,
@@ -691,6 +691,26 @@ async fn arrange_files(world: &World, connection: &Connection) {
     assert_eq!(shift("żółw.txt", "a").await, Err(NotMoved::Taken));
     assert_eq!(shift("a", "b").await, Ok(path("b/a")));
     assert!(home.join("b/a/inner").is_dir() && !home.join("a").exists());
+    // Copies stand beside what is there, each with a number of its own.
+    let copy = async |names: &[&str], folder: &str| {
+        let paths: Vec<_> = names.iter().map(|name| path(name)).collect();
+        arrange::copy_into(connection, &paths, &path(folder)).await
+    };
+    let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
+    assert_eq!(copy(&["żółw.txt"], "").await, Ok(path("żółw (2).txt")));
+    assert_eq!(
+        copy(&["b/a", "żółw.txt"], "b").await,
+        Ok(path("b/żółw.txt"))
+    );
+    assert_eq!(read("b/a (2)/żółw.txt"), "one");
+    assert_eq!(
+        (read("żółw.txt"), read("b/żółw.txt")),
+        ("other".into(), "other".into())
+    );
+    assert_eq!(copy(&["b"], "b/a").await, Err(NotCopied::Inside(path("b"))));
+    let lost = copy(&["żółw.txt", "gone"], "b").await;
+    assert_eq!(lost, Err(NotCopied::Missing(path("gone"))));
+    assert_eq!(std::fs::read_dir(home.join("b")).unwrap().count(), 4);
     let own = arrange::rename(&files, b"/home/ubuntu", b"other").await;
     assert_eq!(own, Err(NotMoved::Protected));
 }
@@ -923,6 +943,44 @@ async fn edit_files(world: &World, connection: &Connection) {
     assert_eq!(result, Err(NotSaved::Changed));
     save("new.txt", "new", text.format, None).await.unwrap();
     assert_eq!(std::fs::read(home.join("new.txt")).unwrap(), b"new");
+
+    // Of a large file only what is new goes over the line.
+    let large: String = (0..200_000).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(home.join("large"), &large).unwrap();
+    let path = b"/home/ubuntu/edit/large";
+    let (bytes, version) = edit::read_part(&files, path, 7, 1_000_000).await.unwrap();
+    assert!(bytes == large.as_bytes()[7..1_000_007], "content differs");
+    assert_eq!(version.size(), large.len() as u64);
+    let end = large.len() as u64;
+    let old = |start, end| Part::Old {
+        start,
+        length: end - start,
+    };
+    let parts = [
+        old(0, 7),
+        Part::New("żółw\n".into()),
+        old(1_000_000, end),
+        Part::New(b"end".to_vec()),
+        Part::New(Vec::new()),
+        old(0, 6),
+    ];
+    let save =
+        async |version| edit::save_parts(connection, path, &parts, version, &Rights::User).await;
+    let next = save(Some(&version)).await.unwrap();
+    let wanted = [
+        &large[..7],
+        "żółw\n",
+        &large[1_000_000..],
+        "end",
+        &large[..6],
+    ]
+    .concat();
+    assert!(
+        std::fs::read_to_string(home.join("large")).unwrap() == wanted,
+        "content differs"
+    );
+    assert_eq!(next.size(), wanted.len() as u64);
+    assert_eq!(save(Some(&version)).await, Err(NotSaved::Changed));
 }
 
 async fn use_terminal(connection: &Connection) {

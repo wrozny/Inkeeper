@@ -862,6 +862,58 @@ def window_arrange(env):
 
 
 @case
+def window_copy(env):
+    """Copied files are pasted within the server, beside what is there. Files of Windows are uploaded, and
+    without anything to paste nothing is offered."""
+    (env.files / "docs" / "inner").mkdir(parents=True)
+    (env.files / "note.txt").write_text("note")
+    from_windows = env.path / "from windows.txt"
+    from_windows.write_text("windows")
+    clipboard = env.path / "clipboard"
+    clipboard.write_text("")
+    window, _, _ = with_files(env, INKEEPER_CLIPBOARD=str(clipboard))
+    docs = env.files / "docs"
+    window.click("docs", "ListItem", button="Right")
+    window.shows("Copy path")
+    window.hides("Paste")
+    window.click("New file…")
+    window.key(window.ESCAPE)
+
+    menu(window, "note.txt", "Copy")
+    menu(window, "docs", "Paste")
+    chosen(window, "note.txt")
+    window.wait(lambda: (docs / "note.txt").read_text() == "note")
+    menu(window, "docs", "Paste")
+    chosen(window, "note (2).txt")
+    assert (docs / "note (2).txt").read_text() == "note"
+
+    # With the keyboard. A folder that was copied and is still chosen gets its copy beside itself.
+    window.click("docs", "ListItem")
+    chosen(window, "docs")
+    window.shortcut("c")
+    window.shortcut("v")
+    chosen(window, "docs (2)")
+    assert sorted(path.name for path in (env.files / "docs (2)").iterdir()) == ["inner", "note (2).txt", "note.txt"]
+    window.click("docs", "ListItem")
+    menu(window, "inner", "Paste")
+    window.shows("Nothing was changed")
+    window.click("Close")
+
+    # What was copied last counts.
+    clipboard.write_text(str(from_windows), encoding="utf-8")
+    menu(window, "inner", "Paste")
+    window.wait(lambda: (docs / "inner" / "from windows.txt").read_text() == "windows")
+    clipboard.write_text("")
+    window.shows("from windows.txt", "ListItem")
+
+    # What is gone by now is named.
+    menu(window, "from windows.txt", "Copy")
+    (docs / "inner" / "from windows.txt").unlink()
+    menu(window, "docs", "Paste")
+    window.wait(lambda: "/home/ubuntu/docs/inner/from windows.txt" in window.value("Message"))
+
+
+@case
 def window_move(env):
     """Files dragged onto a folder are moved after a question, which can be given up for good. The
     settings bring it back. Nothing is replaced, and a folder never goes into itself."""
@@ -1060,6 +1112,22 @@ def window_editor(env):
     window.shows(content("other.txt"), "TextInput")
     assert note.read_bytes() == b"xone\r\n2\ty\r\n"
 
+    # Escape leaves the question, and a later save does not close the file.
+    window.key("o")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.key(window.ESCAPE)
+    window.hides("Save the changes?", "Groupbox")
+    window.key(window.BACKSPACE)
+    window.key("O")
+    window.shortcut("s")
+    window.wait(lambda: other.read_text() == "Oother")
+    window.hides("Saving…")
+    window.shows(content("other.txt"), "TextInput")
+    window.key(window.BACKSPACE)
+    window.shortcut("s")
+    window.wait(lambda: other.read_text() == "other")
+
     # A lost connection keeps the text.
     window.click(content("other.txt"), "TextInput")
     window.shortcut("a")
@@ -1106,6 +1174,74 @@ def window_editor_slow(env):
     window.inside("Save the changes?").click("Save")
     window.wait(lambda: note.read_text() == "bcdea", 20)
     window.wait(lambda: not window.all(content("note.txt"), "TextInput"), 20)
+
+    # Escape leaves the question, also when the save ends after it.
+    menu(window, "note.txt", "Edit")
+    window.wait(lambda: window.all(content("note.txt"), "TextInput"), 20)
+    window.key("g")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.key(window.ESCAPE)
+    window.hides("Save the changes?", "Groupbox")
+    assert window.all("Saving…"), "too late to tell"
+    window.wait(lambda: not window.all("Saving…"), 20)
+    window.shows(content("note.txt"), "TextInput")
+    window.key(window.BACKSPACE)
+
+    # A save that ends while the question is open answers it.
+    window.key("f")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.wait(lambda: not window.all("Save the changes?", "Groupbox"), 20)
+    window.hides(content("note.txt"), "TextInput")
+    assert note.read_text() == "fbcdea"
+
+
+@case
+def window_editor_large(env):
+    """A file of any size opens at once and is read further where the user goes. Saving sends the changes
+    and leaves the rest as it was, even what is no text. A file that became another one is noticed."""
+    log = env.files / "big.log"
+    lines = [b"line %d of a large file, which has many of them" % number for number in range(1_000_000)]
+    lines[500_000] = b"no text: \xbf\xff"
+    text = b"\n".join(lines)
+    log.write_bytes(text)
+    window, _, _ = with_files(env)
+    menu(window, "big.log", "Edit")
+    window.wait(lambda: "line 7 of" in window.value(content("big.log"), "TextInput"), 5)
+    window.shortcut(window.END)
+    window.wait(lambda: "line 999999 of" in window.value(content("big.log"), "TextInput"), 60)
+    window.key("!")
+    window.shortcut(window.HOME)
+    window.key("?")
+    window.shortcut("s")
+    window.wait(lambda: log.stat().st_size == len(text) + 2, 30)
+    window.hides("Saving…")
+    window.hides("Not saved")
+    assert log.read_bytes() == b"?" + text + b"!"
+
+    # What is searched may have been given back long ago.
+    window.shortcut("f")
+    window.type("Find in this file", "line 700123 of")
+    window.key(window.RETURN)
+    window.wait(lambda: "line 700123 of" in window.value(content("big.log"), "TextInput"), 60)
+    window.key(window.ESCAPE)
+    window.key("X")
+    window.shortcut("z")
+    window.hides("Not saved")
+
+    window.click("Close file")
+    menu(window, "big.log", "Edit")
+    window.shows(content("big.log"), "TextInput")
+    log.write_bytes(b"a new one")
+    window.shortcut(window.END)
+    window.shows("The rest cannot be read: the file on the server was changed after you opened it.", "Groupbox")
+    window.click("Open again")
+    window.wait(lambda: window.value(content("big.log"), "TextInput") == "a new one")
 
 
 SUDO = """#!/bin/sh
@@ -1236,12 +1372,81 @@ esac""")
     after = window.wait(lambda: window.value("Terminal", "TextInput") != before and window.value("Terminal", "TextInput"))
     assert int(after.split("x")[1]) > int(before.split("x")[1]) + 5
     window.wait(lambda: json.loads((env.home / "settings.json").read_text())["terminal_height"] > 400)
+    tool(env, "ps", "echo pts/0 10 10")
     window.click("Close window")
     assert window.process.wait(5) == 0
     window = env.window()
     connected(window)
     window.shortcut("`")
     window.wait(lambda: window.value("Terminal", "TextInput") == after)
+
+
+FRONT = """case "$*" in
+*ppid*) printf 'pts/0 10 25\\n' ;;
+*25) echo nano ;;
+esac"""
+
+
+@case
+def window_leaving(env):
+    """Whoever leaves a server or closes the window is asked once if that ends a program or work, also if
+    the server does not answer in time. Without anything that runs nobody is asked."""
+    (env.files / "a.tar").write_text("")
+    window, _, _ = with_files(env)
+    tool(env, "tar", "exec sleep 60")
+    window.shortcut("`")
+    says(window, "welcome")
+    tool(env, "ps", FRONT)
+    archive(window, "a.tar", "Unpack here")
+    window.shows("Unpacking a.tar")
+    window.click("Close window")
+    asks = window.inside("Close Inkeeper?")
+    asks.shows("“nano” in a terminal")
+    asks.shows("Unpacking a.tar")
+    asks.click("Stay")
+    window.hides("Close Inkeeper?", "Groupbox")
+    window.shows("Terminal 1", "Tab")
+    window.shows("Unpacking a.tar")
+
+    window.click("127.0.0.1")
+    window.click("Disconnect")
+    asks = window.inside("Leave this server?")
+    asks.shows("“nano” in a terminal")
+    asks.click("Close anyway")
+    window.hides("Unpacking a.tar")
+    window.hides("Terminal 1", "Tab")
+
+    # Only shells that wait, so nobody is asked.
+    tool(env, "ps", "echo pts/0 10 10")
+    window.click("Connect")
+    connected(window)
+    window.click("New terminal")
+    says(window, "welcome")
+    window.click("127.0.0.1")
+    window.click("Disconnect")
+    window.shows("Connect", "Button")
+
+    # A server that takes too long. A text goes first, and is still there for whoever stays.
+    tool(env, "ps", "exec sleep 5")
+    (env.files / "note.txt").write_text("note")
+    window.click("Connect")
+    connected(window)
+    window.click("New terminal")
+    says(window, "welcome")
+    menu(window, "note.txt", "Edit")
+    window.click(content("note.txt"), "TextInput")
+    window.key("x")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Do not save")
+    asks = window.inside("Close Inkeeper?")
+    asks.shows("The server does not tell whether programs are running in the terminals. They would be stopped.")
+    asks.click("Stay")
+    window.hides("Close Inkeeper?", "Groupbox")
+    assert "x" in window.value(content("note.txt"), "TextInput")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Do not save")
+    window.inside("Close Inkeeper?").click("Close anyway")
+    assert window.process.wait(5) == 0
 
 
 @case

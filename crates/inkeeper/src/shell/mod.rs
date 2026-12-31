@@ -2,14 +2,17 @@
 
 mod access;
 mod arrange;
+mod backups;
+mod clipboard;
 mod drops;
 mod editor;
 mod jobs;
+mod leaving;
 mod machine;
 mod setups;
 mod terminals;
 
-pub use editor::find;
+pub use setups::megabytes;
 
 use crate::{
     AgentInfo, App, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem,
@@ -65,6 +68,8 @@ pub struct Shell {
     /// Shows how far the work is.
     progress: Timer,
     editor: editor::Editor,
+    leaving: leaving::Leaving,
+    backups: backups::Backups,
     terminals: terminals::Terminals,
     /// What was dropped and waits for an answer.
     question: Option<drops::Question>,
@@ -72,6 +77,8 @@ pub struct Shell {
     rest: drops::Rest,
     /// What was made on the server and is chosen once the tree has it.
     awaited: Option<Vec<u8>>,
+    /// Files of the server to be pasted somewhere.
+    copied: Vec<Vec<u8>>,
     setups: setups::Setups,
     look: Option<arrange::Look>,
     /// A program the user may want to install, and what for.
@@ -133,10 +140,13 @@ impl Shell {
             work: Work::default(),
             progress: Timer::default(),
             editor: editor::Editor::default(),
+            leaving: leaving::Leaving::default(),
+            backups: backups::Backups::default(),
             terminals: terminals::Terminals::default(),
             question: None,
             rest: drops::Rest::default(),
             awaited: None,
+            copied: Vec::new(),
             setups: setups::Setups::default(),
             look: None,
             install: None,
@@ -147,6 +157,7 @@ impl Shell {
         shell.state(|state| {
             state.set_files(ModelRc::from(shell.tree.clone()));
             state.set_terminal_lines(shell.terminal_lines());
+            state.set_editor_lines(shell.editor_lines());
         });
         shell.show_settings();
         shell.show_sizes();
@@ -293,9 +304,7 @@ impl Shell {
                         .show(ToastKind::DownloadFailed, error.to_string());
                 }
             }
-            Some(kind @ (ToastKind::OpenTooBig | ToastKind::OpenNoText)) => {
-                self.download_refused(kind);
-            }
+            Some(ToastKind::OpenNoText) => self.download_refused(),
             Some(kind) => self.try_again(kind),
             None => {}
         }
@@ -423,12 +432,25 @@ impl Shell {
         if renamed_only && id == self.current && self.connection.is_some() {
             self.show_servers();
         } else {
-            self.drop_connection();
-            // Another address or user means other files.
-            self.forget_files();
-            self.open_server(id);
+            self.show_servers();
+            // The text of the same server stays open.
+            self.editor.given_up = id == self.current;
+            self.open_changed(id);
         }
         true
+    }
+
+    /// Another address or user means other files, also when the server is the one on the screen.
+    pub(super) fn open_changed(&mut self, id: u32) {
+        if self.must_ask(Next::Changed(id)) {
+            return;
+        }
+        if id != self.current {
+            self.forget_text();
+        }
+        self.drop_connection();
+        self.forget_files();
+        self.open_server(id);
     }
 
     pub fn remove_server(&mut self, id: u32) {
@@ -583,7 +605,6 @@ impl Shell {
             }
             Event::Failed(failure) => self.failed(failure),
             Event::Worked(number, outcome) => self.worked(number, outcome),
-            Event::Opened(path, result) => self.file_opened(path, result),
             Event::Saved(result) => self.file_saved(result),
             Event::Changed(changed) => self.changed(changed),
             Event::Looked(path, result) => self.looked(path, result),
@@ -620,6 +641,7 @@ impl Shell {
                     self.tree.show_system(self.settings.system_files);
                 }
                 self.refresh_files();
+                self.read_on();
             }
             Err(problem) => {
                 let reason = match problem {
@@ -700,13 +722,12 @@ impl Shell {
     }
 
     fn forget_files(&mut self) {
-        if self.work.clear() {
-            self.toasts.show(ToastKind::WorkStopped, "");
-        }
+        self.work.clear();
         self.show_work();
         self.stop_looking();
         self.question = None;
         self.awaited = None;
+        self.forget_copied();
         self.install = None;
         self.close_terminals();
         self.forget_setups();

@@ -474,7 +474,7 @@ impl Shell {
 
     /// Deletes a service after the user has confirmed that. The files of a website may stay.
     pub fn delete_setup(&mut self, folder: &str, files: bool) {
-        if self.work.updates(folder) || self.setups.switching.contains(folder) {
+        if self.work.is_about(folder) || self.setups.switching.contains(folder) {
             return;
         }
         let ports = self.ports_of(folder);

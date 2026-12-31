@@ -1,23 +1,25 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
+mod document;
 mod drag_in;
 #[cfg(windows)]
 mod drag_out;
 #[cfg(windows)]
 mod explorer;
-mod history;
 mod language;
 mod link;
 mod screen;
 mod shell;
 mod toasts;
 mod tree;
+mod view;
 mod work;
 
 use shell::Shell;
 use slint::{CloseRequestResponse, ComponentHandle};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, time::Duration};
 
 slint::include_modules!();
 
@@ -59,6 +61,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Says goodbye to the server before the program ends.
     with_shell(Shell::close);
     SHELL.take();
+    #[cfg(windows)]
+    drag_out::finish();
     Ok(())
 }
 
@@ -84,6 +88,7 @@ fn connect(app: &App) {
     drag_in::listen(app);
     let actions = app.global::<Actions>();
     actions.on_may_quit(|| with_shell(|s| s.may_quit()));
+    actions.on_leave(|| with_shell(Shell::leave));
     actions.on_choose_language(|place| with_shell(|s| s.choose_language(place as usize)));
     actions.on_choose_theme(|place| with_shell(|s| s.choose_theme(place as usize)));
     actions.on_toast_action(|id| with_shell(|s| s.toast_action(id)));
@@ -125,6 +130,9 @@ fn connect(app: &App) {
         Some((folder, _)) => folder.into(),
     });
     actions.on_is_folder_name(|name| name.ends_with('/'));
+    actions.on_copy_files(|id| with_shell(|s| s.copy_files(id as u32)));
+    actions.on_can_paste(|| with_shell(|s| s.can_paste()));
+    actions.on_paste_files(|id| with_shell(|s| s.paste_files(id as u32)));
     actions.on_paths_of(|id| with_shell(|s| s.paths_of(id as u32)).into());
     actions.on_stop_looking(|| with_shell(Shell::stop_looking));
     actions.on_install_tool(|password| with_shell(|s| s.install_tool(password.into())));
@@ -185,12 +193,18 @@ fn connect(app: &App) {
     actions.on_find_versions(|project, folder| {
         with_shell(|s| s.find_versions(project as u32, &folder))
     });
+    actions.on_look_at_backups(|folder| with_shell(|s| s.look_at_backups(&folder)));
+    actions.on_back_up(|folder| with_shell(|s| s.back_up(&folder)));
+    actions.on_restore_backup(|backup| with_shell(|s| s.restore_backup(&backup)));
+    actions.on_delete_backup(|backup| with_shell(|s| s.delete_backup(&backup)));
+    actions.on_keep_backups(|folder, most| with_shell(|s| s.keep_backups(&folder, most as u32)));
     actions.on_look_at_mods(|folder| with_shell(|s| s.look_at_mods(&folder)));
     actions.on_find_mods(|text| with_shell(|s| s.find_mods(&text)));
     actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));
     actions.on_find_games(|kind| with_shell(|s| s.find_games(kind as usize)));
     actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
-    actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
+    actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)).into());
+    actions.on_megabytes(|text| shell::megabytes(&text).min(i32::MAX as u32) as i32);
     actions.on_create_setup(|draft| with_shell(|s| s.create_setup(draft)));
     actions.on_add_mod(|folder, project, version, name| {
         with_shell(|s| s.add_mod(&folder, project as u32, version, name.into()))
@@ -205,52 +219,35 @@ fn connect(app: &App) {
     actions.on_choose_access(|id, place| with_shell(|s| s.choose_access(id as u32, place)));
 
     actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));
-    actions.on_save_file(|text, anyway, admin, password| {
-        with_shell(|s| {
-            // The question what to do with the text may have been closed without an answer.
-            s.stay();
-            s.save_file(text.into(), anyway, admin, password.into())
-        })
+    actions.on_save_file(|anyway, admin, password| {
+        with_shell(|s| s.save_file(anyway, admin, password.into()));
     });
-    actions.on_save_and_go_on(|text| with_shell(|s| s.save_and_go_on(text.into())));
+    actions.on_save_and_go_on(|| with_shell(Shell::save_and_go_on));
     actions.on_drop_and_go_on(|| with_shell(Shell::drop_and_go_on));
     actions.on_stay(|| with_shell(Shell::stay));
     actions.on_reload_file(|| with_shell(Shell::reload_file));
     actions.on_close_file(|| with_shell(Shell::close_file));
-    actions.on_find(|text, wanted, from, back| {
-        let found = shell::find(&text, &wanted, from.max(0) as usize, back);
-        found.map_or(Found { start: -1, end: -1 }, |(start, end)| Found {
-            start: start as i32,
-            end: end as i32,
-        })
+    actions.on_read_again(|| with_shell(Shell::read_again));
+    actions.on_resize_editor(|columns, rows| with_shell(|s| s.resize_editor(columns, rows)));
+    actions.on_editor_key(|key| {
+        let held = view::Held {
+            control: key.control,
+            alt: key.alt,
+            shift: key.shift,
+        };
+        with_shell(|s| s.editor_key(&key.text, held))
     });
-    actions.on_insert_tab(|text, start, end| {
-        let (start, end) = (start.max(0) as usize, end.max(0) as usize);
-        match (text.get(..start), text.get(end..)) {
-            (Some(before), Some(after)) => format!("{before}\t{after}").into(),
-            _ => text,
-        }
+    actions.on_copy_in_editor(|cut| with_shell(|s| s.copy_in_editor(cut)));
+    actions.on_paste_in_editor(|text| with_shell(|s| s.paste_in_editor(&text)));
+    actions.on_select_all_in_editor(|| with_shell(Shell::select_all_in_editor));
+    actions.on_click_in_editor(|column, row, clicks, extend| {
+        with_shell(|s| s.click_in_editor(column, row, clicks, extend));
     });
-    let history = Rc::new(RefCell::new(history::History::default()));
-    let same = history.clone();
-    actions.on_start_history(move |text| same.borrow_mut().start(text));
-    let same = history.clone();
-    actions.on_note_change(move |text| same.borrow_mut().note(text));
-    actions.on_undo(move |again| {
-        let step = history.borrow_mut().step(again);
-        step.map_or(Undone::default(), |(text, at)| Undone {
-            found: true,
-            text,
-            at: at as i32,
-        })
-    });
-    actions.on_count_lines(|text| text.matches('\n').count() as i32 + 1);
-    actions.on_line_numbers(|first, count| {
-        let numbers: String = (first..first + count)
-            .map(|line| format!("{line}\n"))
-            .collect();
-        numbers.trim_end().into()
-    });
+    actions.on_scroll_editor(|lines, columns| with_shell(|s| s.scroll_editor(lines, columns)));
+    actions.on_scroll_editor_to(|part, aside| with_shell(|s| s.scroll_editor_to(part, aside)));
+    actions.on_find_in_editor(|wanted, back| with_shell(|s| s.find_in_editor(&wanted, back)));
+    actions.on_stop_waiting(|| with_shell(Shell::stop_waiting));
+    actions.on_read_editor_aloud(|_| with_shell(|s| s.read_editor_aloud()).into());
 
     actions.on_new_terminal(|id| with_shell(|s| s.new_terminal(id as u32)));
     actions.on_open_terminal(|id| with_shell(|s| s.open_terminal(id)));

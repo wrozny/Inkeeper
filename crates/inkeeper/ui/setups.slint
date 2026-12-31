@@ -7,11 +7,12 @@ import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { SetupStep } from "files.slint";
 import { FolderAccess } from "access.slint";
+import { Backups } from "backups.slint";
 import { AdminPart, Machine, SiteForm } from "machine.slint";
 import { State, Actions, ModRow, OptionsState, ProjectRow, Reach, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
 
 
-enum Page { overview, types, new, new-site, mods, add, options }
+enum Page { overview, types, new, new-site, mods, add, options, left-backups }
 
 component Setup inherits Rectangle {
     in property <SetupRow> setup;
@@ -381,7 +382,7 @@ component VersionChoice inherits VerticalLayout {
     }
 }
 
-// Another version of the modpack, and what happens then.
+// Another version of the modpack or the loader, and what happens then.
 component Versions inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
@@ -392,7 +393,7 @@ component Versions inherits VerticalLayout {
     Labeled {
         label: @tr("Installed");
         Label {
-            text: root.setup.pack;
+            text: root.setup.version;
             overflow: elide;
         }
     }
@@ -403,11 +404,12 @@ component Versions inherits VerticalLayout {
         wrap: word-wrap;
     }
     Label {
-        text: @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.");
+        text: root.setup.has-pack ? @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.")
+            : @tr("The world, mods, plugins and settings stay as they are, and so does the version of Minecraft.");
         wrap: word-wrap;
     }
     Label {
-        text: @tr("The version before is kept as a complete copy in the folder minecraft/backups. It takes as much room as now, until you delete it.");
+        text: @tr("The version before is kept as a complete copy, which takes as much room as now. It can be restored and deleted under Copies.");
         wrap: word-wrap;
     }
     if root.setup.state != SetupState.off: Label {
@@ -465,20 +467,49 @@ component Type inherits Pressable {
     }
 }
 
+global Memory {
+    // The scripts start the game with one gigabyte.
+    pure public function is-enough(gigabytes: string) -> bool {
+        Actions.megabytes(gigabytes) >= 1024
+    }
+    pure public function is-too-much(gigabytes: string) -> bool {
+        State.server-memory != "" && Actions.megabytes(gigabytes) > State.free-memory
+    }
+}
+
+// How much of it the game may take. Any number is allowed, because the user knows best what else runs there.
+component MemoryField inherits Labeled {
+    in-out property <string> text <=> field.text;
+    in property <bool> right;
+    label: @tr("Memory (GB)");
+    problem: root.right ? "" : @tr("At least 1");
+    field := Field {
+        label: @tr("Memory (GB)");
+        invalid: !root.right;
+    }
+}
+
+component MemoryWarning inherits Label {
+    text: @tr("This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended.", State.server-memory);
+    color: Theme.warning;
+    wrap: word-wrap;
+}
+
 component General inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
     property <length> half: (root.width - 12px) / 2;
-    property <int> memory: State.options.memory;
+    property <string> memory: State.options.memory;
+    property <bool> memory-right: root.memory == State.options.memory || Memory.is-enough(root.memory);
     property <int> difficulty: State.options.difficulty;
     property <bool> off: root.setup.state == SetupState.off;
     property <bool> players-right: root.is-between(players.text, 1, 100000);
     property <bool> distance-right: root.is-between(distance.text, 2, 32);
-    // What somebody has written into the file by hand is accepted as it is.
+    // What somebody has written into the files by hand is accepted as it is.
     property <bool> new-port: port.text != State.options.port;
     property <bool> port-right: !root.new-port || root.is-between(port.text, 1024, 65535);
     property <bool> port-taken: root.new-port && port.text == State.options-taken;
-    property <bool> can-save: root.port-right && !root.port-taken && root.players-right && root.distance-right && State.options-state == OptionsState.ready;
+    property <bool> can-save: root.memory-right && root.port-right && !root.port-taken && root.players-right && root.distance-right && State.options-state == OptionsState.ready;
     pure function is-between(text: string, least: int, most: int) -> bool {
         text.is-float() && text.to-float() == floor(text.to-float()) && text.to-float() >= least && text.to-float() <= most
     }
@@ -497,15 +528,10 @@ component General inherits VerticalLayout {
     HorizontalLayout {
         vertical-stretch: 0;
         spacing: 12px;
-        if State.options.memory >= 0: Labeled {
+        if State.options.memory != "": MemoryField {
             width: root.half;
-            label: @tr("Memory");
-            Select {
-                label: @tr("Memory");
-                options: State.options-memory;
-                current: root.memory;
-                chosen(i) => { root.memory = i; }
-            }
+            text <=> root.memory;
+            right: root.memory-right;
         }
         Labeled {
             width: root.half;
@@ -570,6 +596,7 @@ component General inherits VerticalLayout {
             checked: State.options.whitelist;
         }
     }
+    if Memory.is-too-much(root.memory): MemoryWarning { }
     Rectangle { vertical-stretch: 1; }
     Muted {
         text: State.options-problem != "" ? State.options-problem
@@ -623,7 +650,7 @@ component Danger inherits VerticalLayout {
         wrap: word-wrap;
     }
     if !root.setup.site: Muted {
-        text: @tr("Copies of earlier versions in the folder minecraft/backups stay.");
+        text: @tr("Its copies stay. They can be deleted under Services afterwards.");
         wrap: word-wrap;
     }
     HorizontalLayout {
@@ -714,6 +741,12 @@ component Options inherits HorizontalLayout {
             selected: root.tab == 2;
             clicked => { root.tab = 2; }
         }
+        if !root.setup.site: Tab {
+            label: @tr("Copies");
+            icon: @image-url("icons/copy.svg");
+            selected: root.tab == 5;
+            clicked => { root.tab = 5; }
+        }
         Tab {
             label: @tr("Agents (MCP)");
             icon: @image-url("icons/agent.svg");
@@ -788,6 +821,12 @@ component Options inherits HorizontalLayout {
             setup: root.setup;
             back => { root.back(); }
         }
+        if root.tab == 5: Backups {
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
         if root.tab == 3: FolderAccess {
             width: 100%;
             height: 100%;
@@ -836,7 +875,7 @@ component New inherits VerticalLayout {
     callback open-key();
     property <int> kind;
     property <int> game;
-    property <int> memory;
+    property <string> memory;
     property <ProjectRow> pack;
     property <bool> is-pack: root.kind == 1;
     property <bool> is-plain: root.kind > 1;
@@ -846,7 +885,7 @@ component New inherits VerticalLayout {
     ];
     property <string> suggestion: root.is-pack ? (root.pack.name != "" ? root.pack.name : "Minecraft")
         : root.kind == 0 ? "TerraFirmaGreg" : "Minecraft";
-    property <bool> complete: terms.checked && (!root.is-pack || root.pack.id != 0)
+    property <bool> complete: terms.checked && Memory.is-enough(root.memory) && (!root.is-pack || root.pack.id != 0)
         && (root.is-plain ? State.games.length > 0 : State.versions.length > 0);
     function choose(kind: int) {
         root.kind = kind;
@@ -930,17 +969,13 @@ component New inherits VerticalLayout {
                 placeholder: root.suggestion;
             }
         }
-        Labeled {
+        MemoryField {
             width: 170px;
-            label: @tr("Memory");
-            Select {
-                label: @tr("Memory");
-                options: State.memory-choices;
-                current: root.memory;
-                chosen(i) => { root.memory = i; }
-            }
+            text <=> root.memory;
+            right: Memory.is-enough(root.memory);
         }
     }
+    if Memory.is-too-much(root.memory): MemoryWarning { }
     HorizontalLayout {
         alignment: start;
         padding-left: -6px;
@@ -992,6 +1027,7 @@ export component SetupsDialog inherits Dialog {
         : root.page == Page.new-site ? @tr("New website")
         : root.page == Page.mods || root.page == Page.add ? @tr("Mods for {}", root.chosen.name)
         : root.page == Page.options ? @tr("Options of {}", root.chosen.name)
+        : root.page == Page.left-backups ? @tr("Copies of deleted servers")
         : @tr("Services on {}", State.server.name);
     card-width: 640px;
     card-height: 500px;
@@ -1070,6 +1106,13 @@ export component SetupsDialog inherits Dialog {
         }
         HorizontalLayout {
             spacing: 12px;
+            if State.left-backups > 0: VerticalLayout {
+                alignment: center;
+                TextButton {
+                    label: @tr("Copies of deleted servers…");
+                    clicked => { root.page = Page.left-backups; }
+                }
+            }
             Muted {
                 horizontal-stretch: 1;
             }
@@ -1107,6 +1150,10 @@ export component SetupsDialog inherits Dialog {
     if root.page == Page.options: Options {
         setup: root.chosen;
         first-tab: root.first-tab;
+        back => { root.page = Page.overview; }
+    }
+    if root.page == Page.left-backups: Backups {
+        vertical-stretch: 1;
         back => { root.page = Page.overview; }
     }
     if root.page == Page.add: VerticalLayout {

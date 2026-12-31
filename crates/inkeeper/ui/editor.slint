@@ -1,34 +1,12 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Field, Heading, Icon, IconButton, Label, Muted, TextButton } from "controls.slint";
 import { Dialog } from "dialog.slint";
-import { State, Actions, EditorInfo, Found, Link, SaveProblem, Undone } from "state.slint";
+import { Menu, MenuItem } from "menu.slint";
+import { State, Actions, ReadProblem, SaveProblem } from "state.slint";
 
-// Why the text is not on the server yet, and what can be done about it.
-component SaveBar inherits Rectangle {
-    // Save over changes of others, and as administrator with a password.
-    callback save(bool, bool, string);
-    property <SaveProblem> problem: State.save-problem;
-    property <bool> asks-password: root.problem == SaveProblem.password-needed || root.problem == SaveProblem.password-wrong;
-    property <string> text: root.problem == SaveProblem.changed
-            ? @tr("Not saved: the file on the server was changed or deleted after you opened it.")
-        : root.problem == SaveProblem.denied && !State.system-files
-            ? @tr("Not saved: your user may not write to this file. Settings > Danger zone allows saving as administrator.")
-        : root.problem == SaveProblem.denied ? @tr("Not saved: your user may not write to this file.")
-        : root.problem == SaveProblem.password-needed ? @tr("Not saved yet: the server asks for the password of your user.")
-        : root.problem == SaveProblem.password-wrong ? @tr("Not saved: wrong password.")
-        : root.problem == SaveProblem.no-admin ? @tr("Not saved: your user has no administrator rights on this server.")
-        : root.problem == SaveProblem.disk-full ? @tr("Not saved: the disk of the server is full.")
-        : root.problem == SaveProblem.gone ? @tr("Not saved: there is no connection. Your text stays here.")
-        : @tr("Not saved: {}", State.save-reason);
-
-    function send() {
-        if password.text != "" {
-            root.save(false, true, password.text);
-            password.text = "";
-        }
-    }
-
+// Says above the text what is wrong, with buttons for what can be done about it.
+component Notice inherits Rectangle {
+    in property <string> text;
     background: Theme.card;
     accessible-role: groupbox;
     accessible-label: root.text;
@@ -58,41 +36,86 @@ component SaveBar inherits Rectangle {
             alignment: center;
             HorizontalLayout {
                 spacing: 8px;
-                password := Field {
-                    // Kept as an element, so that what is typed survives a wrong attempt.
-                    visible: root.asks-password;
-                    width: root.asks-password ? 180px : 0px;
-                    label: @tr("Password on the server");
-                    placeholder: @tr("Password on the server");
-                    secret: true;
-                    accepted => { root.send(); }
-                }
-                if root.asks-password: TextButton {
-                    label: @tr("Save");
-                    main: true;
-                    clicked => { root.send(); }
-                }
-                if root.problem == SaveProblem.changed: TextButton {
-                    label: @tr("Open again");
-                    clicked => { Actions.reload-file(); }
-                }
-                if root.problem == SaveProblem.changed: TextButton {
-                    label: @tr("Save anyway");
-                    danger: true;
-                    clicked => { root.save(true, false, ""); }
-                }
-                if root.problem == SaveProblem.denied && State.system-files: TextButton {
-                    label: @tr("Save as administrator");
-                    main: true;
-                    clicked => { root.save(false, true, ""); }
-                }
-                if root.problem == SaveProblem.disk-full || root.problem == SaveProblem.gone || root.problem == SaveProblem.other: TextButton {
-                    label: @tr("Try again");
-                    clicked => { root.save(false, false, ""); }
-                }
+                @children
             }
         }
     }
+}
+
+// Why the rest of the file does not come.
+component ReadBar inherits Notice {
+    text: State.read-problem == ReadProblem.changed
+            ? @tr("The rest cannot be read: the file on the server was changed after you opened it.")
+        : @tr("The rest cannot be read: {}", State.read-reason);
+    if State.read-problem == ReadProblem.changed: TextButton {
+        label: @tr("Open again");
+        clicked => { Actions.reload-file(); }
+    }
+    if State.read-problem == ReadProblem.other: TextButton {
+        label: @tr("Try again");
+        clicked => { Actions.read-again(); }
+    }
+}
+
+// Why the text is not on the server yet, and what can be done about it.
+component SaveBar inherits Notice {
+    // Save over changes of others, and as administrator with a password.
+    callback save(bool, bool, string);
+    property <SaveProblem> problem: State.save-problem;
+    property <bool> asks-password: root.problem == SaveProblem.password-needed || root.problem == SaveProblem.password-wrong;
+    text: root.problem == SaveProblem.changed
+            ? @tr("Not saved: the file on the server was changed or deleted after you opened it.")
+        : root.problem == SaveProblem.denied && !State.system-files
+            ? @tr("Not saved: your user may not write to this file. Settings > Danger zone allows saving as administrator.")
+        : root.problem == SaveProblem.denied ? @tr("Not saved: your user may not write to this file.")
+        : root.problem == SaveProblem.password-needed ? @tr("Not saved yet: the server asks for the password of your user.")
+        : root.problem == SaveProblem.password-wrong ? @tr("Not saved: wrong password.")
+        : root.problem == SaveProblem.no-admin ? @tr("Not saved: your user has no administrator rights on this server.")
+        : root.problem == SaveProblem.disk-full ? @tr("Not saved: the disk of the server is full.")
+        : root.problem == SaveProblem.gone ? @tr("Not saved: there is no connection. Your text stays here.")
+        : @tr("Not saved: {}", State.save-reason);
+
+    function send() {
+        if password.text != "" {
+            root.save(false, true, password.text);
+            password.text = "";
+        }
+    }
+
+    password := Field {
+        // Kept as an element, so that what is typed survives a wrong attempt.
+        visible: root.asks-password;
+        width: root.asks-password ? 180px : 0px;
+        label: @tr("Password on the server");
+        placeholder: @tr("Password on the server");
+        secret: true;
+        accepted => { root.send(); }
+    }
+    if root.asks-password: TextButton {
+        label: @tr("Save");
+        main: true;
+        clicked => { root.send(); }
+    }
+    if root.problem == SaveProblem.changed: TextButton {
+        label: @tr("Open again");
+        clicked => { Actions.reload-file(); }
+    }
+    // Without all of the text nobody knows what the new file would be.
+    if root.problem == SaveProblem.changed && State.editor-whole: TextButton {
+        label: @tr("Save anyway");
+        danger: true;
+        clicked => { root.save(true, false, ""); }
+    }
+    if root.problem == SaveProblem.denied && State.system-files: TextButton {
+        label: @tr("Save as administrator");
+        main: true;
+        clicked => { root.save(false, true, ""); }
+    }
+    if root.problem == SaveProblem.disk-full || root.problem == SaveProblem.gone || root.problem == SaveProblem.other: TextButton {
+        label: @tr("Try again");
+        clicked => { root.save(false, false, ""); }
+    }
+
     property <bool> asks: root.asks-password;
     changed asks => {
         if root.asks {
@@ -107,9 +130,10 @@ component SaveBar inherits Rectangle {
 }
 
 component FindBar inherits Rectangle {
-    callback find(string, bool);
     callback closed();
-    in property <bool> missing;
+    function find(back: bool) {
+        Actions.find-in-editor(field.text, back);
+    }
     public function start() {
         field.focus();
     }
@@ -137,8 +161,8 @@ component FindBar inherits Rectangle {
                 width: 260px;
                 label: @tr("Find in this file");
                 placeholder: @tr("Find in this file");
-                invalid: root.missing;
-                accepted => { root.find(self.text, false); }
+                invalid: State.find-missing;
+                accepted => { root.find(false); }
                 init => { self.focus(); }
             }
             VerticalLayout {
@@ -146,7 +170,7 @@ component FindBar inherits Rectangle {
                 IconButton {
                     label: @tr("Previous");
                     icon: @image-url("icons/arrow-up.svg");
-                    clicked => { root.find(field.text, true); }
+                    clicked => { root.find(true); }
                 }
             }
             VerticalLayout {
@@ -154,12 +178,12 @@ component FindBar inherits Rectangle {
                 IconButton {
                     label: @tr("Next (Enter)");
                     icon: @image-url("icons/arrow-down.svg");
-                    clicked => { root.find(field.text, false); }
+                    clicked => { root.find(false); }
                 }
             }
             Muted {
                 horizontal-stretch: 1;
-                text: root.missing ? @tr("Not found") : "";
+                text: State.find-missing ? @tr("Not found") : "";
             }
             VerticalLayout {
                 alignment: center;
@@ -173,48 +197,309 @@ component FindBar inherits Rectangle {
     }
 }
 
+// Where in a text the window is. It can be dragged.
+component ScrollBar inherits Rectangle {
+    in property <bool> aside;
+    // The place and the length, from 0 to 1.
+    in property <float> at;
+    in property <float> size;
+    callback scroll(float);
+    property <length> track: root.aside ? root.width : root.height;
+    property <length> thumb: max(24px, root.track * root.size);
+    property <length> start: (root.track - root.thumb) * root.at;
+    touch := TouchArea {
+        property <length> mouse: root.aside ? self.mouse-x : self.mouse-y;
+        // Where the thumb was taken.
+        property <length> grip;
+        function follow() {
+            root.scroll(clamp((self.mouse - self.grip) / max(1px, root.track - root.thumb), 0, 1));
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.grip = self.mouse >= root.start && self.mouse <= root.start + root.thumb ? self.mouse - root.start
+                    : root.thumb / 2;
+                self.follow();
+            }
+        }
+        moved => { self.follow(); }
+    }
+    Rectangle {
+        x: root.aside ? root.start : parent.width - self.width - 3px;
+        y: root.aside ? parent.height - self.height - 3px : root.start;
+        width: root.aside ? root.thumb : 6px;
+        height: root.aside ? 6px : root.thumb;
+        border-radius: 3px;
+        background: touch.has-hover || touch.pressed ? Theme.muted : Theme.pressed;
+    }
+}
+
+// The lines in sight of a text that can have any length. What they say and where the cursor is comes
+// from `view.rs`, every letter has a cell of its own as in a terminal.
+component Sheet inherits Rectangle {
+    out property <bool> has-focus: keys.has-focus;
+    property <length> cell: measure.preferred-width / 20;
+    property <length> line: 18px;
+    property <length> margin: 4px;
+    property <length> numbers: State.editor-paint.digits * root.cell + 28px;
+    property <int> columns: max(1, floor((root.width - root.numbers - 30px) / root.cell));
+    property <int> rows: max(1, floor((root.height - 2 * root.margin - 8px) / root.line));
+    property <string> size: root.columns + "x" + root.rows;
+    property <length> menu-x;
+    property <length> menu-y;
+    changed size => { Actions.resize-editor(root.columns, root.rows); }
+    init => { Actions.resize-editor(root.columns, root.rows); }
+    public function start() {
+        keys.focus();
+    }
+
+    // The text comes from the server first, if it is not here.
+    property <int> copies: State.copies;
+    changed copies => {
+        clipboard.text = State.copied-text;
+        State.copied-text = "";
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
+    function paste() {
+        clipboard.text = "";
+        clipboard.paste();
+        Actions.paste-in-editor(clipboard.text);
+        clipboard.text = "";
+        keys.focus();
+    }
+
+    clip: true;
+
+    measure := Text {
+        visible: false;
+        text: "00000000000000000000";
+        font-family: Theme.mono;
+        font-size: Theme.body;
+    }
+    // The way to the clipboard of the system.
+    clipboard := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        accessible-role: none;
+    }
+
+    keys := FocusScope {
+        accessible-role: text-input;
+        accessible-label: @tr("Content of {}", State.editor.name);
+        accessible-value: Actions.read-editor-aloud(State.editor-revision);
+        // Before the window can take it for the next control or a shortcut.
+        capture-key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.alt {
+                if event.text == "c" || event.text == "C" || event.text == Key.Insert {
+                    Actions.copy-in-editor(false);
+                    return accept;
+                }
+                if event.text == "x" || event.text == "X" {
+                    Actions.copy-in-editor(true);
+                    return accept;
+                }
+                if event.text == "v" || event.text == "V" {
+                    root.paste();
+                    return accept;
+                }
+            }
+            if event.modifiers.shift && !event.modifiers.control && event.text == Key.Insert {
+                root.paste();
+                return accept;
+            }
+            if event.modifiers.shift && !event.modifiers.control && event.text == Key.Delete {
+                Actions.copy-in-editor(true);
+                return accept;
+            }
+            Actions.editor-key({
+                text: event.text, control: event.modifiers.control, alt: event.modifiers.alt, shift: event.modifiers.shift
+            }) ? accept : reject
+        }
+
+        touch := TouchArea {
+            property <int> clicks;
+            property <float> at-column: (self.mouse-x - root.numbers - 16px) / root.cell;
+            property <float> at-row: (self.mouse-y - root.margin) / root.line;
+            mouse-cursor: self.mouse-x > root.numbers ? MouseCursor.text : MouseCursor.default;
+            again := Timer {
+                interval: 400ms;
+                running: false;
+                triggered => {
+                    self.running = false;
+                    touch.clicks = 0;
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                    if event.button == PointerEventButton.left {
+                        self.clicks = mod(self.clicks, 3) + 1;
+                        again.running = false;
+                        again.running = true;
+                        Actions.click-in-editor(self.at-column, self.at-row, event.modifiers.shift ? 1 : self.clicks, event.modifiers.shift);
+                    } else if event.button == PointerEventButton.right && !State.editor-paint.chosen {
+                        Actions.click-in-editor(self.at-column, self.at-row, 1, false);
+                    }
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                    root.menu-x = self.mouse-x;
+                    root.menu-y = self.mouse-y;
+                    menu.show();
+                }
+            }
+            // Beyond the edges a selection goes on into what is out of sight.
+            Timer {
+                interval: 50ms;
+                running: touch.pressed && (touch.at-row < 0 || touch.at-row >= root.rows || touch.at-column < 0 || touch.at-column > root.columns);
+                triggered => {
+                    Actions.scroll-editor(touch.at-row < 0 ? -1 : touch.at-row >= root.rows ? 1 : 0,
+                        touch.at-column < 0 ? -2 : touch.at-column > root.columns ? 2 : 0);
+                    Actions.click-in-editor(touch.at-column, touch.at-row, 0, true);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    Actions.click-in-editor(self.at-column, self.at-row, 0, true);
+                }
+            }
+            scroll-event(event) => {
+                if event.modifiers.shift && event.delta-x == 0px {
+                    Actions.scroll-editor(0, -event.delta-y / root.cell);
+                } else {
+                    Actions.scroll-editor(-event.delta-y / root.line, -event.delta-x / root.cell);
+                }
+                accept
+            }
+        }
+        for line[at] in State.editor-lines: Text {
+            x: 0px;
+            y: root.margin + (at - State.editor-paint.hidden-line) * root.line;
+            width: root.numbers;
+            height: root.line;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: line.number;
+            color: Theme.muted;
+            font-family: Theme.mono;
+            font-size: Theme.body;
+            accessible-role: none;
+        }
+        sheet := Rectangle {
+            // The cursor before the first letter still shows.
+            x: root.numbers + 14px;
+            width: parent.width - self.x;
+            height: parent.height;
+            clip: true;
+            for line[at] in State.editor-lines: row := Rectangle {
+                x: 2px - State.editor-paint.hidden-column * root.cell;
+                y: root.margin + (at - State.editor-paint.hidden-line) * root.line;
+                width: (root.columns + 2) * root.cell;
+                height: root.line;
+                if line.to > line.from: Rectangle {
+                    x: line.from * root.cell;
+                    width: (line.to - line.from) * root.cell;
+                    height: root.line;
+                    background: Theme.chosen;
+                }
+                for run in line.runs: Text {
+                    x: run.column * root.cell;
+                    height: root.line;
+                    vertical-alignment: center;
+                    text: run.text;
+                    color: Theme.text;
+                    font-family: Theme.mono;
+                    font-size: Theme.body;
+                    accessible-role: none;
+                }
+            }
+            if keys.has-focus && State.editor-paint.line >= 0: Rectangle {
+                property <int> revision: State.editor-revision;
+                property <bool> dark;
+                changed revision => { self.dark = false; }
+                x: 1px + (State.editor-paint.column - State.editor-paint.hidden-column) * root.cell;
+                y: root.margin + 1px + (State.editor-paint.line - State.editor-paint.hidden-line) * root.line;
+                width: 2px;
+                height: root.line - 2px;
+                background: self.dark ? transparent : Theme.text;
+                Timer {
+                    interval: 530ms;
+                    triggered => { parent.dark = !parent.dark; }
+                }
+            }
+        }
+        if State.editor-paint.down-size < 1: ScrollBar {
+            x: parent.width - self.width;
+            width: 14px;
+            height: parent.height;
+            at: State.editor-paint.down;
+            size: State.editor-paint.down-size;
+            scroll(to) => { Actions.scroll-editor-to(to, false); }
+        }
+        if State.editor-paint.aside-size < 1: ScrollBar {
+            aside: true;
+            x: root.numbers;
+            y: parent.height - self.height;
+            width: parent.width - self.x - 14px;
+            height: 14px;
+            at: State.editor-paint.aside;
+            size: State.editor-paint.aside-size;
+            scroll(to) => { Actions.scroll-editor-to(to, true); }
+        }
+        menu := Menu {
+            x: root.menu-x;
+            y: root.menu-y;
+            rows: 4;
+            MenuItem {
+                index: 0;
+                label: @tr("Cut");
+                icon: @image-url("icons/cut.svg");
+                enabled: State.editor-paint.chosen;
+                chosen => { Actions.copy-in-editor(true); }
+            }
+            MenuItem {
+                index: 1;
+                label: @tr("Copy");
+                icon: @image-url("icons/copy.svg");
+                enabled: State.editor-paint.chosen;
+                chosen => { Actions.copy-in-editor(false); }
+            }
+            MenuItem {
+                index: 2;
+                label: @tr("Paste");
+                icon: @image-url("icons/paste.svg");
+                chosen => { root.paste(); }
+            }
+            MenuItem {
+                index: 3;
+                label: @tr("Select all");
+                icon: @image-url("icons/select-all.svg");
+                chosen => { Actions.select-all-in-editor(); }
+            }
+        }
+    }
+}
+
 // A text file of the server. Saving is a decision here: programs on the server may read it at once.
 export component Editor inherits Rectangle {
-    out property <string> text: input.text;
     background: Theme.field;
     property <bool> finding;
-    property <bool> missing;
-    property <int> at;
-    property <int> lines: Actions.count-lines(input.text);
+    // Something further on in the file is not there at once.
+    property <bool> waits: State.editor-progress >= 0;
+    property <bool> waits-long;
 
     public function start() {
-        input.focus();
+        sheet.start();
     }
     public function save(anyway: bool, admin: bool, password: string) {
         if State.editor-changed || anyway || State.save-problem != SaveProblem.none {
-            Actions.save-file(input.text, anyway, admin, password);
+            Actions.save-file(anyway, admin, password);
         }
     }
     function load() {
-        input.text = State.editor-text;
-        Actions.start-history(input.text);
-        input.set-selection-offsets(0, 0);
-        scroll.content-x = 0;
-        scroll.content-y = 0;
         root.finding = false;
-        root.missing = false;
-        input.focus();
-    }
-    function compare() {
-        State.editor-changed = input.text != State.editor-text;
-    }
-    function changed-by-user() {
-        Actions.note-change(input.text);
-        root.compare();
-    }
-    property <Undone> undone;
-    function undo(again: bool) {
-        root.undone = Actions.undo(again);
-        if root.undone.found {
-            input.text = root.undone.text;
-            input.set-selection-offsets(root.undone.at, root.undone.at);
-            root.compare();
-        }
+        sheet.start();
     }
 
     property <int> id: State.editor.id;
@@ -223,25 +508,18 @@ export component Editor inherits Rectangle {
             root.load();
         }
     }
-    // What was typed during a save is still to be saved.
-    property <string> stored: State.editor-text;
-    changed stored => { root.compare(); }
     init => { root.load(); }
+    changed waits => { root.waits-long = false; }
+    Timer {
+        interval: 300ms;
+        running: root.waits && !root.waits-long;
+        triggered => { root.waits-long = true; }
+    }
 
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if input.has-focus && event.modifiers.control && !event.modifiers.alt {
-                if event.text == "z" || event.text == "Z" {
-                    root.undo(event.modifiers.shift);
-                    return accept;
-                }
-                if event.text == "y" {
-                    root.undo(true);
-                    return accept;
-                }
-            }
             if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
                 if event.text == "s" {
                     root.save(false, false, "");
@@ -278,8 +556,17 @@ export component Editor inherits Rectangle {
                     }
                     Muted {
                         horizontal-stretch: 1;
-                        text: State.saving ? @tr("Saving…") : State.editor-changed ? @tr("Not saved") : State.editor.path;
+                        text: root.waits-long ? @tr("Reading… {}%", State.editor-progress)
+                            : State.saving ? @tr("Saving…") : State.editor-changed ? @tr("Not saved") : State.editor.path;
                         overflow: elide;
+                    }
+                    if root.waits-long: VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            height: 28px;
+                            label: @tr("Cancel");
+                            clicked => { Actions.stop-waiting(); }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;
@@ -313,110 +600,34 @@ export component Editor inherits Rectangle {
             if State.save-problem != SaveProblem.none: SaveBar {
                 save(anyway, admin, password) => { root.save(anyway, admin, password); }
             }
+            if State.read-problem != ReadProblem.none: ReadBar { }
             find-focus := Rectangle {
                 property <int> asked;
                 height: root.finding ? 44px : 0px;
                 if root.finding: bar := FindBar {
-                    missing: root.missing;
                     property <int> asked: find-focus.asked;
                     changed asked => { self.start(); }
                     closed => {
                         root.finding = false;
-                        input.focus();
-                    }
-                    find(wanted, back) => {
-                        // From the end of the last hit, or before its start.
-                        find-focus.found = Actions.find(input.text, wanted, back
-                            ? min(input.cursor-position-byte-offset, input.anchor-position-byte-offset)
-                            : max(input.cursor-position-byte-offset, input.anchor-position-byte-offset), back);
-                        root.missing = find-focus.found.start < 0 && wanted != "";
-                        if find-focus.found.start >= 0 {
-                            input.set-selection-offsets(find-focus.found.start, find-focus.found.end);
-                        }
-                    }
-                }
-                property <Found> found;
-            }
-            scroll := ScrollView {
-                vertical-stretch: 1;
-                content-width: max(self.visible-width, numbers.width + input.preferred-width + 60px);
-                content-height: max(self.visible-height, input.preferred-height + 24px);
-                // A click below the text goes to its end.
-                TouchArea {
-                    mouse-cursor: MouseCursor.text;
-                    clicked => { input.focus(); }
-                }
-                widest := Text {
-                    visible: false;
-                    text: root.lines;
-                    font-family: Theme.mono;
-                    font-size: Theme.body;
-                }
-                // Only those in sight, because laying out all of them again with every key takes long.
-                numbers := Text {
-                    property <length> line: input.preferred-height / root.lines;
-                    property <int> first: clamp(floor((-scroll.content-y - 8px) / self.line), 0, root.lines - 1);
-                    x: 0px;
-                    y: 8px + self.first * self.line;
-                    width: widest.preferred-width + 28px;
-                    text: Actions.line-numbers(self.first + 1,
-                        min(root.lines - self.first, ceil(scroll.visible-height / self.line) + 2));
-                    horizontal-alignment: right;
-                    color: Theme.muted;
-                    font-family: Theme.mono;
-                    font-size: Theme.body;
-                    accessible-role: none;
-                }
-                input := TextInput {
-                    x: numbers.width + 16px;
-                    y: 8px;
-                    width: scroll.content-width - self.x;
-                    height: max(self.preferred-height, scroll.visible-height - 16px);
-                    single-line: false;
-                    wrap: no-wrap;
-                    color: Theme.text;
-                    font-family: Theme.mono;
-                    font-size: Theme.body;
-                    selection-background-color: Theme.chosen;
-                    selection-foreground-color: Theme.text;
-                    accessible-role: text-input;
-                    accessible-label: @tr("Content of {}", State.editor.name);
-                    accessible-value: self.text;
-                    edited => { root.changed-by-user(); }
-                    key-pressed(event) => {
-                        // Tab indents. Shift+Tab still leaves the text, so that the keyboard is not trapped.
-                        if event.text == Key.Tab && !event.modifiers.control && !event.modifiers.shift {
-                            root.at = min(self.cursor-position-byte-offset, self.anchor-position-byte-offset);
-                            self.text = Actions.insert-tab(self.text, root.at,
-                                max(self.cursor-position-byte-offset, self.anchor-position-byte-offset));
-                            self.set-selection-offsets(root.at + 1, root.at + 1);
-                            root.changed-by-user();
-                            return accept;
-                        }
-                        reject
-                    }
-                    cursor-position-changed(at) => {
-                        if at.y + self.y + scroll.content-y < 8px {
-                            scroll.content-y = min(0px, 8px - at.y - self.y);
-                        } else if at.y + self.y + 26px + scroll.content-y > scroll.visible-height {
-                            scroll.content-y = scroll.visible-height - at.y - self.y - 26px;
-                        }
-                        if at.x + self.x + scroll.content-x < self.x + 8px {
-                            scroll.content-x = min(0px, 8px - at.x);
-                        } else if at.x + self.x + 24px + scroll.content-x > scroll.visible-width {
-                            scroll.content-x = scroll.visible-width - at.x - self.x - 24px;
-                        }
+                        Actions.stop-waiting();
+                        sheet.start();
                     }
                 }
             }
+            sheet := Sheet { vertical-stretch: 1; }
         }
     }
 }
 
 // A text would be lost: when another file is opened, the editor or the window is closed.
 export component UnsavedDialog inherits Dialog {
-    in property <string> text;
-    property <bool> answered;
+    // A save that was on its way has ended, and what had to wait goes on.
+    property <bool> changes: State.editor-changed;
+    changed changes => {
+        if !root.changes {
+            root.close();
+        }
+    }
     title: @tr("Save the changes?");
     card-width: 440px;
     Label {
@@ -428,10 +639,7 @@ export component UnsavedDialog inherits Dialog {
         spacing: 8px;
         TextButton {
             label: @tr("Cancel");
-            clicked => {
-                Actions.stay();
-                root.close();
-            }
+            clicked => { root.close(); }
         }
         TextButton {
             label: @tr("Do not save");
@@ -446,7 +654,7 @@ export component UnsavedDialog inherits Dialog {
             main: true;
             clicked => {
                 root.close();
-                Actions.save-and-go-on(root.text);
+                Actions.save-and-go-on();
             }
         }
     }

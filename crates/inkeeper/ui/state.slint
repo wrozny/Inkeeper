@@ -3,15 +3,17 @@
 export enum ToastKind {
     settings-not-saved, settings-set-aside, settings-locked,
     servers-not-saved, servers-set-aside, servers-locked,
-    downloaded, downloaded-partly, uploaded-partly, work-stopped,
+    downloaded, downloaded-partly, uploaded-partly,
     download-failed, download-denied, download-missing, disk-full,
     upload-failed, upload-denied, upload-missing, server-full,
     remove-failed, remove-denied, remove-protected,
+    copy-failed, copy-denied, copy-stopped,
+    backup-made, backup-failed, restored, restore-failed,
     extract-failed, extract-denied, extract-password, extract-stopped,
     packed-partly, pack-failed, pack-denied, pack-stopped,
     install-failed, install-denied, install-unknown, install-stopped,
     name-taken, move-inside, change-failed, change-denied, change-missing, change-protected, change-stopped,
-    open-failed, open-denied, open-missing, open-too-big, open-no-text,
+    open-failed, open-denied, open-missing, open-no-text, edit-broken, copy-too-much,
     setup-done, setup-failed, setup-offline, setup-key, setup-processor, setup-no-version, setup-blocked,
     setup-full, setup-download, setup-stopped, mods-added, mod-there, switch-failed,
     setup-updated, update-kept, update-stopped,
@@ -55,13 +57,16 @@ export struct FileRow {
     // The folder that an archive would get for itself; empty for one that holds a single file.
     archive: bool, own-folder: string,
 }
-export enum WorkKind { download, upload, remove, extract, pack, install, set-up, update, add-mod }
+export enum WorkKind { download, upload, remove, copy, extract, pack, install, set-up, update, back-up, add-mod }
 // The percentage is -1 while it is unknown; then the amount says how much has come so far. The count
 // is for deleting, the step for setting something up. Without a name there is no work.
 export struct WorkInfo {
     kind: WorkKind, name: string, percent: int, amount: string, count: int, step: int, waiting: int, running: bool,
 }
 // The count tells how many are chosen together with this one.
+// What would end with the connection: a program in a terminal, whose name may be unknown, or work.
+export struct Ending { program: bool, kind: WorkKind, name: string }
+
 export struct FileInfo {
     id: int, name: string, path: string, size: string, modified: string, can-edit: bool, archive: bool, count: int,
 }
@@ -97,11 +102,13 @@ export enum Reach { unknown, checking, open, blocked }
 // A service on the server. The detail says what it is, the address where it can be
 // reached. The actions call it by its folder.
 export enum SetupState { off, starting, on, busy }
-// The pack is the modpack with its version, and newer the name of a newer version, if there is one.
+// The version is that of the modpack or else of the loader, and newer the name of a newer one, if there is any.
 export struct SetupRow {
     folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
-    has-versions: bool,
-    pack: string, newer: string,
+    has-versions: bool, has-pack: bool,
+    version: string, newer: string,
+    // How many copies of it are kept, 0 for all of them.
+    copies: int,
     // Of a website: its domain, and the port of an application, or 0 for files. It answers when something
     // listens there.
     site: bool, domain: string, app-port: int, answers: bool,
@@ -118,15 +125,17 @@ export enum AdminState {
     idle, busy, password, wrong, denied, for-now, nothing-blocks, port-taken, same-address, offline, processor, failed,
 }
 export struct AdminInfo { folder: string, state: AdminState, detail: string }
-// What can be set for one. The memory is its place in `State.options-memory`, -1 when it is unknown.
+// What can be set for one. The memory is in gigabytes, empty when it is unknown.
 export struct SetupOptions {
-    memory: int, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
+    memory: string, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
 }
 export enum OptionsState { loading, ready, saving, saved }
+// A copy of a Minecraft server.
+export struct BackupRow { folder: string, when: string, name: string, version: string, size: string }
 // A file in the folder of the mods, or one that was taken out and can be put back.
 export struct ModRow { file: string, removed: bool }
-// The kind is its place in the list of the dialog, the memory in the list of `State`.
-export struct SetupDraft { kind: int, name: string, game: string, memory: int, project: int, version: int }
+// The kind is its place in the list of the dialog, the memory in gigabytes.
+export struct SetupDraft { kind: int, name: string, game: string, memory: string, project: int, version: int }
 export struct VersionRow { name: string, finished: bool }
 // A modpack or a mod of CurseForge.
 export struct ProjectRow { id: int, name: string, summary: string }
@@ -137,14 +146,23 @@ export enum WebProblem { none, key-missing, key-refused, offline, other }
 export struct AgentInfo { name: string, server: string }
 
 // The open file. The id is 0 while there is none, and another one whenever a file is opened.
-export struct EditorInfo { id: int, name: string, path: string, crlf: bool }
+export struct EditorInfo { id: int, name: string, path: string }
 export enum SaveProblem {
     none, changed, denied, password-needed, password-wrong, no-admin, disk-full, gone, other,
 }
-// Places in a text, in the way of `TextInput`. -1 when there is none.
-export struct Found { start: int, end: int }
-// The text without the last change, and where the cursor belongs. Nothing was found when there is none.
-export struct Undone { found: bool, text: string, at: int }
+// Why the rest of an open file cannot be read.
+export enum ReadProblem { none, changed, other }
+// Letters of a line that is in sight, and the cells they take, counted from the left edge.
+export struct EditorRun { column: int, columns: int, text: string }
+// The cells between the last two are selected.
+export struct EditorLine { number: string, runs: [EditorRun], from: int, to: int }
+// The cell of the cursor, or -1. How much of the first line and column is hidden, where the bars for
+// scrolling are and how long, all from 0 to 1. The digits of the longest number, and whether something is
+// selected.
+export struct EditorPaint {
+    column: int, line: int, hidden-line: float, hidden-column: float,
+    down: float, down-size: float, aside: float, aside-size: float, digits: int, chosen: bool,
+}
 
 export struct TerminalTab { id: int, title: string, ended: bool }
 // Letters in a row that look the same.
@@ -219,17 +237,27 @@ export global State {
     // Rises whenever such work has succeeded.
     in property <int> admin-done;
     in property <SetupOptions> options;
-    in property <[string]> options-memory;
+
     in property <OptionsState> options-state;
     // Why they cannot be read or saved.
     in property <string> options-problem;
     // A port that could not be saved because something else uses it.
     in property <string> options-taken;
+    // The copies of one server or of those that are gone, all their sizes together, and what went wrong.
+    in property <[BackupRow]> backups;
+    in property <bool> backups-busy;
+    in property <string> backups-size;
+    in property <string> backups-problem;
+    // How many there are whose server is gone.
+    in property <int> left-backups;
     // Those of one setup, and why they cannot be shown.
     in property <[ModRow]> mods;
     in property <bool> mods-busy;
     in property <string> mods-problem;
-    in property <[string]> memory-choices;
+    // What the server has, in gigabytes and empty when it is unknown, and what the system leaves of it, in
+    // megabytes.
+    in property <string> server-memory;
+    in property <int> free-memory;
     in property <[string]> games;
     in property <bool> games-busy;
     in property <WebProblem> games-problem;
@@ -258,9 +286,21 @@ export global State {
     in property <GrantInfo> grant;
 
     in property <EditorInfo> editor;
-    // The text as it is on the server.
-    in property <string> editor-text;
+    // The lines in sight. The revision is another one whenever something has changed.
+    in property <[EditorLine]> editor-lines;
+    in property <EditorPaint> editor-paint;
+    in property <int> editor-revision;
     in-out property <bool> editor-changed;
+    // Everything of it is here, so it can be saved whatever has become of the file.
+    in property <bool> editor-whole;
+    // How much was read while the user waits for something further on, in percent, or -1.
+    in property <int> editor-progress: -1;
+    in property <ReadProblem> read-problem;
+    in property <string> read-reason;
+    in-out property <bool> find-missing;
+    // What belongs into the clipboard whenever the number rises.
+    in-out property <string> copied-text;
+    in property <int> copies;
     in property <bool> saving;
     in property <SaveProblem> save-problem;
     in property <string> save-reason;
@@ -278,6 +318,13 @@ export global State {
     in property <string> paste-text;
     // Rises when a terminal is to be closed in which a program runs. Its name may be unknown.
     in-out property <int> asks-leave;
+    // Rises when the server or the app is to be left although something runs there. Not all of it may fit
+    // into the list, and the server may not have told what runs in the terminals.
+    in-out property <int> asks-ending;
+    in property <[Ending]> endings;
+    in property <int> more-endings;
+    in property <bool> endings-unknown;
+    in property <bool> ending-quits;
     in property <int> leaving;
     in property <string> running;
 }
@@ -326,6 +373,12 @@ export global Actions {
     // Shows what is in an archive.
     callback look-into(int);
     callback stop-looking();
+    // Keeps them in mind, for a folder of the server or, through the clipboard, for one of Windows.
+    callback copy-files(int);
+    // Whether there is something to paste: files of the server, or of Windows, which are uploaded.
+    callback can-paste() -> bool;
+    // Into this folder, or beside this file.
+    callback paste-files(int);
     // The whole paths, each on a line of its own.
     callback paths-of(int) -> string;
     // The path without its last name.
@@ -377,6 +430,14 @@ export global Actions {
     callback pick-mods(string);
     // Brings its modpack to one of `State.versions`.
     callback update-setup(string, int);
+    // Fills `State.backups` for a setup, or with those whose server is gone.
+    callback look-at-backups(string);
+    // Copies a setup. The others are for one of `State.backups`, by its folder.
+    callback back-up(string);
+    callback restore-backup(string);
+    callback delete-backup(string);
+    // Keeps no more than this many of a setup from now on, or all of them for 0.
+    callback keep-backups(string, int);
     // Fills `State.versions`: of a project of CurseForge, of the modpack in a folder, or without both of
     // TerraFirmaGreg. With both only what fits to the folder.
     callback find-versions(int, string);
@@ -390,8 +451,10 @@ export global Actions {
     callback find-games(int);
     // Modpacks, or mods that fit to the setup in this folder.
     callback search-projects(string, string);
-    // The place of the memory that suits a kind on this server.
-    callback memory-for(int) -> int;
+    // The gigabytes that suit a kind on this server.
+    callback memory-for(int) -> string;
+    // Gigabytes as they are typed, 0 when that is no number.
+    pure callback megabytes(string) -> int;
     callback create-setup(SetupDraft);
     callback add-mod(string, int, int, string);
     callback save-key(string);
@@ -407,27 +470,39 @@ export global Actions {
     callback set-grant(int, string, int);
 
     callback edit-file(int);
-    // The text, whether to save over changes of others, whether as administrator, and the password.
-    callback save-file(string, bool, bool, string);
+    // Whether to save over changes of others, whether as administrator, and the password.
+    callback save-file(bool, bool, string);
     callback reload-file();
     callback close-file();
     // The answers when a text would be lost: save it first, give it up, or do nothing.
-    callback save-and-go-on(string);
+    callback save-and-go-on();
     callback drop-and-go-on();
     callback stay();
     // False when the user has to answer something first.
     callback may-quit() -> bool;
-    // Text, wanted, where to start, and whether to go backwards.
-    pure callback find(string, string, int, bool) -> Found;
-    // The text with a tab in the place of what stands between two offsets.
-    callback insert-tab(string, int, int) -> string;
-    // Remembers what is changed in the text. Undoing goes forward again with `true`.
-    callback start-history(string);
-    callback note-change(string);
-    callback undo(bool) -> Undone;
-    pure callback count-lines(string) -> int;
-    // The numbers of so many lines from this one on, below each other.
-    pure callback line-numbers(int, int) -> string;
+    // Ends what still runs and goes on.
+    callback leave();
+    // Another attempt to read the rest of the open file.
+    callback read-again();
+    // The cells that fit into the editor: columns and lines.
+    callback resize-editor(int, int);
+    // False when the key means nothing to a text.
+    callback editor-key(TerminalKey) -> bool;
+    // The text comes with `State.copies`, and with `true` it is taken out.
+    callback copy-in-editor(bool);
+    callback paste-in-editor(string);
+    callback select-all-in-editor();
+    // A place in cells. Two clicks take the word, three the line. With `true` the selection goes up to there.
+    callback click-in-editor(float, float, int, bool);
+    // By lines and columns.
+    callback scroll-editor(float, float);
+    // To a part from 0 to 1, with `true` to the side.
+    callback scroll-editor-to(float, bool);
+    // Wanted, and whether to go backwards.
+    callback find-in-editor(string, bool);
+    callback stop-waiting();
+    // The text for programs that read the screen aloud, for a revision.
+    pure callback read-editor-aloud(int) -> string;
 
     // Starts in the folder of a file, with 0 in the home folder.
     callback new-terminal(int);

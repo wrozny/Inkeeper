@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import shutil
 import socket
 import tarfile
 import threading
@@ -30,6 +31,7 @@ echo "[Server thread/INFO]: Done (1.2s)! For help, type help"
 while IFS= read -r line; do
   echo "command $line"
   [ "$line" = stop ] && exit 0
+  [ "$line" = "save-all flush" ] && echo "Saved the game"
 done
 """
 
@@ -163,6 +165,12 @@ def folder(env, name):
     return env.files / "minecraft" / name
 
 
+def memory_of(env):
+    """The memory that the server tells, in gigabytes."""
+    tool(env, "awk", """case "$1" in *MemTotal*) echo 10240 ;; *) exec /usr/bin/awk "$@" ;; esac""")
+    return "10"
+
+
 @case
 def setups_minecraft(env):
     """A plain Minecraft is set up in the chosen version with its own Java, can be started and stopped
@@ -264,6 +272,7 @@ def setups_options(env):
     nothing of it, but keeps the others."""
     jar = env.path / "my mod.jar"
     jar.write_text("one")
+    memory = memory_of(env)
     web, window = prepared(env, picks=str(jar))
     offer_greg(web)
     new_server(window)
@@ -297,12 +306,22 @@ def setups_options(env):
     assert json.loads((place / "inkeeper.json").read_text())["port"] == 25565
     window.type("Port", "25570")
     window.type("Text in the list of servers", "Zażółć")
-    window.choose("Memory", "2 GB")
+    much = "This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended."
+    much = much.format(memory)
+    window.type("Memory (GB)", "0,5")
+    window.shows("At least 1")
+    window.wait(lambda: not window.all("Save and restart", "Button")[0].get("accessibleEnabled"))
+    # More than there is only gets a warning.
+    window.type("Memory (GB)", "5000")
+    window.shows(much)
+    window.wait(lambda: window.all("Save and restart", "Button")[0].get("accessibleEnabled"))
+    window.type("Memory (GB)", "2,5")
+    window.hides(much)
     window.choose("Difficulty", "Hard")
     window.click("Only players on the whitelist may join", "Checkbox")
     window.click("Save and restart")
     log = place / "logs" / "console.log"
-    window.wait(lambda: "-Xmx2048M" in log.read_text(), 20)
+    window.wait(lambda: "-Xmx2560M" in log.read_text(), 20)
     window.wait(lambda: state() == "Running", 20)
     settings = (place / "server.properties").read_text()
     for line in ("max-players=7", "motd=Za\\u017c\\u00f3\\u0142\\u0107", "difficulty=hard", "white-list=true",
@@ -313,7 +332,7 @@ def setups_options(env):
     assert "view-distance" not in settings
     window.click("Options")
     window.wait(lambda: window.value("Most players at once", "TextInput") == "7")
-    assert window.value("Memory", "Combobox") == "2 GB"
+    assert window.value("Memory (GB)", "TextInput") == "2.5"
     window.click("Back")
 
     window.click("Mods…")
@@ -664,6 +683,68 @@ def setups_update_old(env):
 
 
 @case
+def setups_update_plain(env):
+    """A server without a modpack gets a newer Paper for the same game. The world, plugins and all files
+    stay, and the one before is kept. The plain game has nothing newer."""
+    web, window = prepared(env)
+    paper = "fill.papermc.io/v3/projects/paper"
+
+    def offer_paper(build):
+        jar = b"paper %d" % build
+        web.pages[f"dl.test/paper-{build}.jar"] = jar
+        web.pages[f"{paper}/versions/1.20.1/builds/latest"] = {"id": build, "downloads": {"server:default": {
+            "url": f"https://dl.test/paper-{build}.jar", "size": len(jar),
+            "checksums": {"sha256": hashlib.sha256(jar).hexdigest()}}}}
+
+    web.pages[paper] = {"versions": {"1.20": ["1.20.1"]}}
+    offer_paper(99)
+    for name, kind in (("Mine", "Paper (for plugins)"), ("Plain", "Vanilla (without mods)")):
+        if name == "Mine":
+            new_server(window, kind)
+        else:
+            window.click("Add service…")
+            window.click("Minecraft")
+            window.choose("What to set up", kind)
+            window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
+        window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
+        window.type("Name", name)
+        window.click("Set up")
+        window.wait(lambda: window.all(name, "ListItem"), 60)
+    place = folder(env, "Mine")
+    for path in ("world/level.dat", "plugins/Essentials.jar", "plugins/Essentials/config.yml", "paper-global.yml"):
+        (place / path).parent.mkdir(parents=True, exist_ok=True)
+        (place / path).write_text(path)
+    start = (place / "start.sh").read_text().replace("MEMORY=", "MEMORY=1")
+    (place / "start.sh").write_text(start, newline="\n")
+    state = lambda: window.all("Mine", "ListItem")[0]["accessibleDescription"]
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+    assert not window.all("Update…"), "there is nothing newer"
+    window.process.kill()
+
+    offer_paper(100)
+    window = env.window(INKEEPER_WEB=web.address)
+    connected(window)
+    window.click("Services")
+    window.wait(lambda: window.all("Update…"))
+    assert len(window.all("Update…", "Button")) == 1
+    window.click("Update…")
+    window.wait(lambda: window.value("Version", "Combobox") == "Paper 100")
+    window.click("Update")
+    window.shows("Updated")
+    window.wait(lambda: state() == "Running", 20)
+    window.wait(lambda: not window.all("Update…"))
+    assert not window.all("Your changes were kept")
+    assert (place / "server.jar").read_bytes() == b"paper 100"
+    assert json.loads((place / "inkeeper.json").read_text())["loader"] == "100"
+    assert (place / "start.sh").read_text() == start
+    for path in ("world/level.dat", "plugins/Essentials.jar", "plugins/Essentials/config.yml", "paper-global.yml"):
+        assert (place / path).read_text() == path
+    [backup] = (env.files / "minecraft" / "backups").iterdir()
+    assert (backup / "server.jar").read_bytes() == b"paper 99" and (backup / "world" / "level.dat").exists()
+
+
+@case
 def setups_update_cancelled(env):
     """An update that fails or is cancelled leaves the server as it was."""
     web, window = prepared(env)
@@ -688,6 +769,110 @@ def setups_update_cancelled(env):
     window.click("Cancel")
     window.wait(lambda: [path.name for path in place.parent.iterdir()] == ["TerraFirmaGreg"], 20)
     assert before == {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}
+
+
+@case
+def setups_backups(env):
+    """A copy of a running server is made without stopping it, and can take its place, which becomes a copy
+    itself. The port stays. No more copies are kept than the user wants, and those of a server that is gone
+    can still be deleted."""
+    web, window = prepared(env)
+    new_server(window, "Vanilla (without mods)")
+    window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
+    window.type("Name", "World")
+    window.click("Set up")
+    window.wait(lambda: window.all("World", "ListItem"), 60)
+    place, backups = folder(env, "World"), env.files / "minecraft" / "backups"
+    (place / "world").mkdir()
+    (place / "world" / "level.dat").write_text("first")
+    state = lambda: window.all("World", "ListItem")[0]["accessibleDescription"]
+    log = lambda: (place / "logs" / "console.log").read_text()
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.shows("There are no copies yet. Each change of the version leaves one behind.")
+    window.click("Make a copy now")
+    window.shows("Copy made")
+    window.wait(lambda: "command save-on" in log())
+    assert log().index("command save-off") < log().index("command save-all flush") < log().index("command save-on")
+    [copy] = backups.iterdir()
+    assert (copy / "world" / "level.dat").read_text() == "first"
+    assert not (copy / ".server.pid").exists() and not (copy / ".console").exists()
+
+    # One that is cancelled leaves nothing behind, and the world is saved again.
+    copies = tool(env, "cp", "exec sleep 60")
+    window.click("Make a copy now")
+    window.wait(lambda: log().count("command save-all flush") == 2)
+    window.wait(lambda: list(place.parent.glob(".inkeeper-*")))
+    window.click("Cancel")
+    window.wait(lambda: log().count("command save-on") == 2)
+    window.wait(lambda: not list(place.parent.glob(".inkeeper-*")))
+    assert list(backups.iterdir()) == [copy]
+    copies.unlink()
+
+    # Meanwhile the world and the port have changed.
+    (place / "world" / "level.dat").write_text("second")
+    for name, old, new in (("inkeeper.json", '"port":25565', '"port":25600'), ("server.properties", "port=25565", "port=25600")):
+        (place / name).write_text((place / name).read_text().replace(old, new))
+    window.click("Back")
+    # The window looks again every few seconds.
+    window.wait(lambda: window.value("Address for players").endswith(":25600"))
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.click("Restore…")
+    window.click("Restore copy")
+    window.shows("Copy restored")
+    assert (place / "world" / "level.dat").read_text() == "first"
+    assert json.loads((place / "inkeeper.json").read_text())["port"] == 25600
+    assert "server-port=25600" in (place / "server.properties").read_text()
+    [other] = backups.iterdir()
+    assert (other / "world" / "level.dat").read_text() == "second"
+    assert not (place / ".inkeeper-copied").exists()
+    window.click("Back")
+    window.wait(lambda: state() == "Running", 20)
+
+    # Copies of earlier days. Of another server with a similar name nothing goes.
+    for name in ("World-2026-01-02", "World-2026-01-01-10", "World-2026-01-01-9", "World-2-2026-01-01"):
+        shutil.copytree(other, backups / name)
+        (backups / name / ".inkeeper-copied").unlink()
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.shows("2026-01-02", "ListItem")
+    lines = [line for line in window.find(matchElementId="BackupLine::line")]
+    assert len(lines) == 4, len(lines)
+    window.type("Copies to keep", "0")
+    window.wait(lambda: not window.all("Save", "Button")[0].get("accessibleEnabled"))
+    window.type("Copies to keep", "3")
+    window.click("Save and delete the oldest: 1")
+    window.wait(lambda: not (backups / "World-2026-01-01-9").exists())
+    window.wait(lambda: json.loads((place / "inkeeper.json").read_text()).get("copies") == 3)
+    window.click("Make a copy now")
+    window.wait(lambda: not (backups / "World-2026-01-01-10").exists(), 30)
+    assert (backups / "World-2026-01-02").exists() and (backups / "World-2-2026-01-01").exists()
+    window.wait(lambda: len(window.find(matchElementId="BackupLine::line")) == 3)
+    window.wait(lambda: not window.all("Cancel"))
+    newest = window.all("Delete copy…", "Button")[0]
+    window.tool("click_element", elementHandle=newest["handle"])
+    window.click("Delete for good")
+    window.wait(lambda: len(list(backups.iterdir())) == 3)
+
+    window.click("Danger zone", "Tab")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.shows("Nothing is set up here yet")
+    assert len(list(backups.iterdir())) == 3
+    window.click("Copies of deleted servers…")
+    window.shows("Copies of deleted servers", "Groupbox")
+    window.wait(lambda: len(window.find(matchElementId="BackupLine::line")) == 3)
+    assert not window.all("Restore…")
+    for left in (2, 1, 0):
+        window.wait(lambda: window.all("Delete copy…", "Button"))
+        window.tool("click_element", elementHandle=window.all("Delete copy…", "Button")[0]["handle"])
+        window.click("Delete for good")
+        window.wait(lambda: len(list(backups.iterdir())) == left)
+    window.shows("There are no copies any more")
 
 
 # Plays sudo with the password "sesame". The folder /etc of the scenario takes the place of the real one.

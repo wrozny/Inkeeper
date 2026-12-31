@@ -2,7 +2,7 @@
 
 use crate::{ToastKind, WorkKind};
 use inkeeper_core::{
-    extract,
+    arrange, extract,
     files::{Entry, join},
     pack, remove,
     setups::{
@@ -39,6 +39,11 @@ pub enum Job {
         path: Vec<u8>,
         entry: Entry,
     },
+    /// Into another folder of the server.
+    Copy {
+        paths: Vec<Vec<u8>>,
+        folder: Vec<u8>,
+    },
     /// Into this folder, or into a new one beside the archive.
     Extract {
         path: Vec<u8>,
@@ -69,6 +74,10 @@ pub enum Job {
         version: Option<String>,
         key: Option<String>,
     },
+    /// A copy of the whole server.
+    BackUp {
+        of: Box<Minecraft>,
+    },
     /// The name is that of the project.
     AddMod {
         to: Box<Minecraft>,
@@ -91,11 +100,13 @@ pub enum Outcome {
     Downloaded(Result<transfer::Copied, transfer::Failure>),
     Uploaded(Result<upload::Sent, upload::Failure>),
     Removed(Result<(), remove::Failure>),
+    Copied(Result<Vec<u8>, arrange::NotCopied>),
     Extracted(Result<Vec<u8>, extract::Failure>),
     Packed(Result<pack::Packed, extract::Failure>),
     Installed(Result<(), tools::Failure>),
     SetUp(Result<Minecraft, minecraft::Failure>),
     Updated(Result<Updated, minecraft::Failure>),
+    BackedUp(Result<(), minecraft::Failure>),
     ModAdded(Result<Vec<String>, minecraft::Failure>),
 }
 
@@ -105,11 +116,13 @@ impl Job {
             Self::Download { .. } => WorkKind::Download,
             Self::Upload { .. } => WorkKind::Upload,
             Self::Remove { .. } => WorkKind::Remove,
+            Self::Copy { .. } => WorkKind::Copy,
             Self::Extract { .. } => WorkKind::Extract,
             Self::Pack { .. } => WorkKind::Pack,
             Self::Install { .. } => WorkKind::Install,
             Self::SetUp { .. } => WorkKind::SetUp,
             Self::Update { .. } => WorkKind::Update,
+            Self::BackUp { .. } => WorkKind::BackUp,
             Self::AddMod { .. } => WorkKind::AddMod,
         }
     }
@@ -120,10 +133,13 @@ impl Job {
             Self::Download { path, .. }
             | Self::Remove { path, .. }
             | Self::Extract { path, .. } => path.clone(),
+            Self::Copy { paths, .. } => paths.first().cloned().unwrap_or_default(),
             Self::Pack { folder, name, .. } => join(folder, name),
             Self::Install { tool, .. } => tool.clone().into_bytes(),
             Self::SetUp { order, .. } => order.name.clone().into_bytes(),
-            Self::Update { to, .. } => to.about.name.clone().into_bytes(),
+            Self::Update { to: server, .. } | Self::BackUp { of: server } => {
+                server.about.name.clone().into_bytes()
+            }
             Self::AddMod { name, .. } => name.clone().into_bytes(),
             Self::Upload { from, .. } => from.display().to_string().into_bytes(),
         }
@@ -138,6 +154,7 @@ impl Job {
             Self::Install { .. }
             | Self::SetUp { .. }
             | Self::Update { .. }
+            | Self::BackUp { .. }
             | Self::AddMod { .. } => self.path(),
             job => inkeeper_core::files::split(&job.path()).1.to_vec(),
         }
@@ -213,11 +230,13 @@ impl Work {
         let alone = |job: &Job| {
             matches!(
                 job,
-                Job::Extract { .. }
+                Job::Copy { .. }
+                    | Job::Extract { .. }
                     | Job::Pack { .. }
                     | Job::Install { .. }
                     | Job::SetUp { .. }
                     | Job::Update { .. }
+                    | Job::BackUp { .. }
                     | Job::AddMod { .. }
             )
         };
@@ -252,13 +271,11 @@ impl Work {
         jobs
     }
 
-    /// Forgets everything and tells whether something was unfinished.
-    pub fn clear(&mut self) -> bool {
-        let unfinished = !self.queue.is_empty();
+    /// Forgets everything.
+    pub fn clear(&mut self) {
         self.pause();
         self.failed.clear();
         self.queue.clear();
-        unfinished
     }
 
     pub fn shown(&self) -> Option<Shown<'_>> {
@@ -282,9 +299,17 @@ impl Work {
         })
     }
 
-    /// Whether the Minecraft in this folder is being updated, or will be.
-    pub fn updates(&self, folder: &str) -> bool {
-        let is_it = |job: &Job| matches!(job, Job::Update { to, .. } if to.folder == folder);
+    pub fn jobs(&self) -> impl Iterator<Item = &Job> {
+        self.queue.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Whether the Minecraft in this folder is being updated or copied, or will be.
+    pub fn is_about(&self, folder: &str) -> bool {
+        let is_it = |job: &Job| matches!(job, Job::Update { to: one, .. } | Job::BackUp { of: one } if one.folder == folder);
         self.queue.iter().any(is_it)
     }
 

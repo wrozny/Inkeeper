@@ -196,11 +196,28 @@ component FileLine inherits Rectangle {
     }
 }
 
+export global WorkText {
+    pure public function title(kind: WorkKind, name: string) -> string {
+        kind == WorkKind.upload ? @tr("Uploading {}", name)
+            : kind == WorkKind.remove ? @tr("Deleting {}", name)
+            : kind == WorkKind.copy ? @tr("Copying {}", name)
+            : kind == WorkKind.extract ? @tr("Unpacking {}", name)
+            : kind == WorkKind.pack ? @tr("Packing {}", name)
+            : kind == WorkKind.install ? @tr("Installing {}", name)
+            : kind == WorkKind.set-up ? @tr("Setting up {}", name)
+            : kind == WorkKind.update ? @tr("Updating {}", name)
+            : kind == WorkKind.back-up ? @tr("Making a copy of {}", name)
+            : kind == WorkKind.add-mod ? @tr("Adding {}", name)
+            : @tr("Downloading {}", name)
+    }
+}
+
 // What is being done with the files, below the tree.
 component WorkStrip inherits Rectangle {
     property <bool> sets-up: State.work.kind == WorkKind.set-up || State.work.kind == WorkKind.update;
     property <string> progress: !State.work.running ? @tr("Waiting for the connection")
         : State.work.kind == WorkKind.remove && State.work.count > 0 ? @tr("Deleted: {}", State.work.count)
+        : State.work.kind == WorkKind.copy ? @tr("Copying on the server…")
         : State.work.kind == WorkKind.extract ? @tr("Unpacking on the server…")
         : State.work.kind == WorkKind.pack ? @tr("Packing on the server…")
         : State.work.kind == WorkKind.install ? @tr("Installing on the server…")
@@ -209,15 +226,7 @@ component WorkStrip inherits Rectangle {
         : State.work.amount != "" ? @tr("{} so far", State.work.amount)
         : State.work.percent < 0 ? @tr("Starting…")
         : @tr("{}%", State.work.percent);
-    property <string> title: State.work.kind == WorkKind.upload ? @tr("Uploading {}", State.work.name)
-        : State.work.kind == WorkKind.remove ? @tr("Deleting {}", State.work.name)
-        : State.work.kind == WorkKind.extract ? @tr("Unpacking {}", State.work.name)
-        : State.work.kind == WorkKind.pack ? @tr("Packing {}", State.work.name)
-        : State.work.kind == WorkKind.install ? @tr("Installing {}", State.work.name)
-        : State.work.kind == WorkKind.set-up ? @tr("Setting up {}", State.work.name)
-        : State.work.kind == WorkKind.update ? @tr("Updating {}", State.work.name)
-        : State.work.kind == WorkKind.add-mod ? @tr("Adding {}", State.work.name)
-        : @tr("Downloading {}", State.work.name);
+    property <string> title: WorkText.title(State.work.kind, State.work.name);
     height: 58px;
     accessible-role: progress-indicator;
     accessible-label: root.title;
@@ -313,10 +322,12 @@ export component FilesPane inherits Rectangle {
         }
     }
     property <FileRow> menu-file;
+    property <bool> can-paste;
     function open-menu(file: FileRow, x: length, y: length) {
         // A note has nothing to offer.
         if file.id != 0 {
             root.menu-file = file;
+            root.can-paste = Actions.can-paste();
             root.menu-x = x - root.absolute-position.x;
             root.menu-y = y - root.absolute-position.y;
             menu.show();
@@ -334,6 +345,7 @@ export component FilesPane inherits Rectangle {
         property <bool> archive: !self.several && root.menu-file.archive;
         property <bool> edit: !self.several && root.menu-file.can-edit;
         property <bool> download: self.several || root.menu-file.can-download;
+        property <bool> pastes: !self.several && root.can-paste;
         property <bool> packs: self.several || self.archive || root.menu-file.can-remove;
         property <bool> rename: !self.several && root.menu-file.can-remove;
         property <bool> remove: self.several || root.menu-file.can-remove;
@@ -342,7 +354,9 @@ export component FilesPane inherits Rectangle {
         // How many rows come before each group.
         property <int> download-row: self.edit ? 1 : 0;
         property <int> folder-row: self.opener + (self.packs ? 1 : 0);
-        property <int> path-row: self.folder-row + (self.folder ? 6 : 0);
+        property <int> copy-row: self.folder-row + (self.folder ? 6 : 0);
+        property <int> paste-row: self.copy-row + (self.download ? 1 : 0);
+        property <int> path-row: self.paste-row + (self.pastes ? 1 : 0);
         property <int> rename-row: self.path-row + 1;
         property <int> remove-row: self.rename-row + (self.rename ? 1 : 0);
         rows: self.remove-row + (self.remove ? 1 : 0);
@@ -407,11 +421,23 @@ export component FilesPane inherits Rectangle {
                 icon: @image-url("icons/agent.svg");
                 chosen => { root.after-menu = AfterMenu.access; }
             }
-            if menu.path-row > 0: MenuSeparator { }
+            if menu.copy-row > 0: MenuSeparator { }
+            if menu.download: MenuItem {
+                index: menu.copy-row;
+                label: @tr("Copy");
+                icon: @image-url("icons/copy.svg");
+                chosen => { Actions.copy-files(root.menu-file.id); }
+            }
+            if menu.pastes: MenuItem {
+                index: menu.paste-row;
+                label: @tr("Paste");
+                icon: @image-url("icons/paste.svg");
+                chosen => { Actions.paste-files(root.menu-file.id); }
+            }
             MenuItem {
                 index: menu.path-row;
                 label: menu.several ? @tr("Copy paths") : @tr("Copy path");
-                icon: @image-url("icons/copy.svg");
+                icon: @image-url("icons/path.svg");
                 chosen => { clipboard.put(Actions.paths-of(root.menu-file.id)); }
             }
             if menu.rename: MenuItem {
@@ -559,6 +585,16 @@ export component FilesPane inherits Rectangle {
                 }
             }
             key-pressed(event) => {
+                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && State.file.id != 0 {
+                    if event.text == "c" {
+                        Actions.copy-files(State.file.id);
+                        return accept;
+                    }
+                    if event.text == "v" {
+                        Actions.paste-files(State.file.id);
+                        return accept;
+                    }
+                }
                 if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
                     return reject;
                 }

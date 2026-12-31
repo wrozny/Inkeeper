@@ -9,13 +9,13 @@ use crate::{
 use inkeeper_core::{
     arrange,
     connection::{self, Connection, Failure},
-    edit::{self, NotOpened, NotSaved, Rights, Text, Version},
+    edit::{self, NotSaved, Part, Rights, Version},
     extract::{self, Place, extract, look},
     files::{self, Entry, Files, Problem},
     pack::{download_zip, pack, upload_packed},
     remove::{self, remove},
     servers::Server,
-    setups::{minecraft, update},
+    setups::{backups, minecraft, update},
     terminal::{self, Input, Size},
     tools,
     transfer::{self, Links, Progress, download},
@@ -36,7 +36,6 @@ pub enum Event {
     Files(Result<(Arc<Files>, Vec<u8>), Problem>),
     /// The number tells which job has ended.
     Worked(u64, Outcome),
-    Opened(Vec<u8>, Result<Text, NotOpened>),
     Saved(Result<Version, NotSaved>),
     Listed(u32, u64, Result<Vec<Entry>, Problem>),
     Changed(Changed),
@@ -223,25 +222,17 @@ impl Link {
         });
     }
 
-    pub fn open_text(&self, files: Arc<Files>, path: Vec<u8>) {
-        let post = self.poster();
-        self.runtime.spawn(async move {
-            let result = edit::open(&files, &path).await;
-            post(Event::Opened(path, result));
-        });
-    }
-
     pub fn save_text(
         &self,
         connection: Arc<Connection>,
         path: Vec<u8>,
-        bytes: Vec<u8>,
+        parts: Vec<Part>,
         version: Option<Version>,
         rights: Rights,
     ) {
         let post = self.poster();
         self.runtime.spawn(async move {
-            let saved = edit::save(&connection, &path, &bytes, version.as_ref(), &rights);
+            let saved = edit::save_parts(&connection, &path, &parts, version.as_ref(), &rights);
             post(Event::Saved(saved.await));
         });
     }
@@ -297,6 +288,9 @@ impl Link {
 
 async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progress) -> Outcome {
     match job {
+        Job::Copy { paths, folder } => {
+            return Outcome::Copied(arrange::copy_into(connection, &paths, &folder).await);
+        }
         Job::Extract { path, folder } => {
             let place = folder.as_deref().map_or(Place::OwnFolder, Place::Folder);
             return Outcome::Extracted(extract(connection, &path, place).await);
@@ -325,6 +319,9 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
                 progress,
             );
             return Outcome::Updated(updated.await);
+        }
+        Job::BackUp { of } => {
+            return Outcome::BackedUp(backups::make(connection, &of, progress).await);
         }
         Job::AddMod {
             to,
@@ -371,11 +368,13 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             Ok(files) => remove(&files, &path, &entry, progress).await,
             Err(problem) => Err(remove::Failure::Gone(format!("{problem:?}"))),
         }),
-        Job::Extract { .. }
+        Job::Copy { .. }
+        | Job::Extract { .. }
         | Job::Pack { .. }
         | Job::Install { .. }
         | Job::SetUp { .. }
         | Job::Update { .. }
+        | Job::BackUp { .. }
         | Job::AddMod { .. } => {
             unreachable!("done above")
         }
@@ -430,11 +429,13 @@ pub fn is_gone(outcome: &Outcome) -> bool {
         Outcome::Downloaded(Err(transfer::Failure::Server(Problem::Gone(_))))
             | Outcome::Uploaded(Err(upload::Failure::Server(Problem::Gone(_))))
             | Outcome::Removed(Err(remove::Failure::Gone(_)))
+            | Outcome::Copied(Err(arrange::NotCopied::Gone(_)))
             | Outcome::Extracted(Err(extract::Failure::Gone(_)))
             | Outcome::Packed(Err(extract::Failure::Gone(_)))
             | Outcome::Installed(Err(tools::Failure::Gone(_)))
             | Outcome::SetUp(Err(minecraft::Failure::Gone(_)))
             | Outcome::Updated(Err(minecraft::Failure::Gone(_)))
+            | Outcome::BackedUp(Err(minecraft::Failure::Gone(_)))
             | Outcome::ModAdded(Err(minecraft::Failure::Gone(_)))
     )
 }

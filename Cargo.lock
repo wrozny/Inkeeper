@@ -2804,6 +2804,7 @@ dependencies = [
  "slint-build",
  "sys-locale",
  "tokio",
+ "unicode-width 0.2.3",
  "windows",
  "windows-core",
  "winresource",

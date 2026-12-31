@@ -128,9 +128,23 @@ pub struct About {
     /// Which of them a file belongs to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<String, u32>,
+    /// How many copies of it are kept, 0 for all of them.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub copies: u32,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
+}
+
+impl About {
+    /// What can be brought up to date: the modpack, or else what the game runs on.
+    pub fn version(&self) -> String {
+        match (self.pack.as_str(), self.kind) {
+            ("", Kind::Vanilla) => format!("Minecraft {}", self.game),
+            ("", kind) => format!("{} {}", kind.name(), self.loader),
+            (pack, _) => pack.to_owned(),
+        }
+    }
 }
 
 fn is_none(number: &u32) -> bool {
@@ -168,11 +182,13 @@ pub struct Host {
     /// Ports that were opened from here.
     pub opened: Vec<u16>,
     pub servers: Vec<Minecraft>,
+    /// How many copies there are whose server is gone.
+    pub left_copies: u32,
 }
 
 pub async fn look(connection: &Connection) -> Result<Host, Failure> {
     let line = command::script(
-        &[script::RUNNING, machine::UNIT, script::LOOK].concat(),
+        &[script::RUNNING, script::COPIES, machine::UNIT, script::LOOK].concat(),
         &[],
     );
     let output = command::run(connection, &line, None, command::LIMIT).await?;
@@ -198,6 +214,7 @@ fn read_host(text: &str) -> Host {
             "boots" => host.boots.push(rest.to_owned()),
             "opened" => host.opened.extend(rest.parse::<u16>().ok()),
             "server" => host.servers.extend(read_server(rest)),
+            "left-copies" => host.left_copies = rest.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -327,6 +344,7 @@ impl Site<'_> {
             extract::PYTHON,
             script::UPDATE,
             script::RUNNING,
+            script::COPIES,
             script::SETUP,
         ];
         let line = command::script(&program.concat(), &all);
@@ -357,7 +375,7 @@ impl Site<'_> {
     }
 }
 
-fn written(about: &About) -> Result<String, Failure> {
+pub(super) fn written(about: &About) -> Result<String, Failure> {
     serde_json::to_string(about).map_err(|error| Failure::Other(error.to_string()))
 }
 
@@ -446,6 +464,8 @@ pub(super) enum Release {
     Greg(Box<Greg>),
     /// Its file for players, and the one for servers if there is one.
     Curse(Box<(File, Option<File>)>),
+    /// No modpack, only the game with its loader.
+    Plain(Box<Program>),
 }
 
 pub(super) const GREG: &str = "TerraFirmaGreg ";
@@ -471,13 +491,14 @@ impl Release {
         match self {
             Self::Greg(greg) => format!("{GREG}{}", greg.version),
             Self::Curse(found) => found.0.display_name.clone(),
+            Self::Plain(_) => String::new(),
         }
     }
 
     /// Its number on CurseForge, 0 when it is not from there.
     pub fn file(&self) -> u32 {
         match self {
-            Self::Greg(_) => 0,
+            Self::Greg(_) | Self::Plain(_) => 0,
             Self::Curse(found) => found.0.id,
         }
     }
@@ -511,6 +532,7 @@ pub(super) async fn unpack(
             program
         }
         Release::Curse(found) => curse_pack(site, host, found.0, found.1, &mut pack).await?,
+        Release::Plain(program) => return Ok((*program, pack)),
     };
     site.run("remember", &[], &[]).await?;
     Ok((program, pack))
@@ -528,19 +550,13 @@ pub(super) async fn greg_pack(site: &Site<'_>, host: &Host, pack: Remote) -> Res
 
 async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, Failure> {
     let release = match &order.from {
-        From::Plain { .. } => None,
-        From::TerraFirmaGreg { version } => Some(Release::greg(version.as_deref()).await?),
-        From::Pack { project, file } => {
-            Some(Release::curse(site.key, *project, None, *file).await?)
+        From::Plain { kind, game } => {
+            Release::Plain(versions::program(*kind, game, None).await?.into())
         }
+        From::TerraFirmaGreg { version } => Release::greg(version.as_deref()).await?,
+        From::Pack { project, file } => Release::curse(site.key, *project, None, *file).await?,
     };
-    let (program, pack) = match (&order.from, release) {
-        (_, Some(release)) => unpack(site, host, release).await?,
-        (From::Plain { kind, game }, None) => {
-            (versions::program(*kind, game, None).await?, Pack::default())
-        }
-        _ => unreachable!("only a plain one has no pack"),
-    };
+    let (program, pack) = unpack(site, host, release).await?;
     let starts = install_all(site, host, &program).await?;
 
     site.begins(Step::Finish, &[]);
@@ -562,6 +578,7 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         file: pack.file,
         mods: pack.mods,
         names: pack.names,
+        copies: 0,
         other: BTreeMap::new(),
     };
     site.describe(&about, order.memory, &starts).await?;

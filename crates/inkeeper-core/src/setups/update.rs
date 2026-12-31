@@ -1,4 +1,5 @@
-//! Brings a Minecraft to another version of its modpack, mostly a newer one.
+//! Brings a Minecraft to another version of its modpack, mostly a newer one. Without a modpack it gets a
+//! newer Paper, Fabric, Forge or NeoForge.
 //!
 //! The new version is set up in a draft like a new server, while the old one still runs. Then what does
 //! not come from the pack is copied into it: the world, settings, mods that were added and files that
@@ -11,7 +12,7 @@ use super::{
         About, Failure, GREG, Minecraft, Release, Site, State, Step, draft_name, greg_pack, home,
         install_all, look, said, switch, unpack,
     },
-    versions::{self, Version},
+    versions::{self, Kind, Version},
 };
 use crate::{connection::Connection, transfer::Progress, web};
 use std::{
@@ -49,22 +50,34 @@ async fn other(
     } else if about.pack.starts_with(GREG) {
         Release::greg(version).await?
     } else {
-        return Ok(None);
+        let newest = versions::newer_loader(about.kind, &about.game, &about.loader).await?;
+        // There may be an even newer one than the user has seen.
+        let wanted = newest.filter(|_| version != Some(&about.loader));
+        let Some(loader) = wanted else {
+            return Ok(None);
+        };
+        let program = versions::program(about.kind, &about.game, Some(&loader)).await?;
+        Release::Plain(program.into())
     };
     let is_new = match &release {
         Release::Greg(greg) => greg.game == about.game && release.name() != about.pack,
         Release::Curse(_) => release.file() != about.file,
+        Release::Plain(program) => program.loader != about.loader,
     };
     Ok(is_new.then_some(release))
 }
 
-/// Whether its makers offer other versions that can take its place.
+/// Whether its makers offer other versions that can take its place. Of the plain game there is one for
+/// each version of the game, and a newer game would convert the world.
 pub fn has_versions(about: &About) -> bool {
-    about.project != 0 || about.pack.starts_with(GREG)
+    about.project != 0
+        || about.pack.starts_with(GREG)
+        || (about.pack.is_empty() && about.kind != Kind::Vanilla)
 }
 
 /// The versions of its pack for the same version of the game, the newest first, and the place of the one
-/// that is installed. TerraFirmaGreg tells the version of the game only later.
+/// that is installed. TerraFirmaGreg tells the version of the game only later. Without a pack they are the
+/// installed loader and the one that is newer, if there is any.
 pub async fn versions(
     about: &About,
     key: Option<&str>,
@@ -73,6 +86,15 @@ pub async fn versions(
         let key = key.ok_or(web::Failure::Refused)?;
         let all = curseforge::versions(key, about.project, Some(&about.game), None).await?;
         (all, about.file.to_string())
+    } else if about.pack.is_empty() {
+        let newer = versions::newer_loader(about.kind, &about.game, &about.loader).await?;
+        let both = newer.into_iter().chain([about.loader.clone()]);
+        let version = |id: String| Version {
+            name: format!("{} {id}", about.kind.name()),
+            id,
+            finished: true,
+        };
+        (both.map(version).collect(), about.loader.clone())
     } else {
         let installed = about.pack.strip_prefix(GREG).unwrap_or_default();
         (versions::versions_of_greg().await?, installed.to_owned())
@@ -81,8 +103,12 @@ pub async fn versions(
     Ok((all, place))
 }
 
-/// The name of a newer version of the pack.
+/// The name of a newer version of the pack or the loader.
 pub async fn newer(about: &About, key: Option<&str>) -> Result<Option<String>, Failure> {
+    if about.pack.is_empty() {
+        let newer = versions::newer_loader(about.kind, &about.game, &about.loader).await?;
+        return Ok(newer.map(|version| format!("{} {version}", about.kind.name())));
+    }
     let Some(release) = other(about, key, None).await? else {
         return Ok(None);
     };
@@ -111,6 +137,7 @@ pub async fn update(
     let server = server.ok_or(Failure::NoVersion)?.clone();
     let release = other(&server.about, key, version).await?;
     let release = release.ok_or(Failure::NoVersion)?;
+    let is_plain = matches!(release, Release::Plain(_));
     let base = format!("{}/minecraft", home(connection).await?);
     let site = |draft: String| Site {
         connection,
@@ -142,7 +169,11 @@ pub async fn update(
             names: pack.names,
             ..server.about.clone()
         };
-        for name in &change.added {
+        if is_plain {
+            about.mods.clone_from(&server.about.mods);
+            about.names.clone_from(&server.about.names);
+        }
+        for name in change.added.iter().filter(|_| !is_plain) {
             if let Some(project) = server.about.names.get(name) {
                 about.mods.push(*project);
                 about.names.insert(name.clone(), *project);
@@ -167,7 +198,8 @@ pub async fn update(
         let kept = lines.iter().filter_map(|line| line.strip_prefix("kept "));
         let kept = kept.map(str::to_owned).collect();
         site.begins(Step::Finish, &[]);
-        let lines = site.run("swap", &[&server.folder], &[]).await?;
+        let copies = about.copies.to_string();
+        let lines = site.run("swap", &[&server.folder, &copies], &[]).await?;
         Ok(Updated {
             about,
             backup: said(&lines, "backup ").unwrap_or_default(),
@@ -196,13 +228,16 @@ pub async fn update(
 }
 
 /// Where it is written what the installed version has brought. Those that an earlier Inkeeper has set
-/// up have no such list, so it is made from the same version once more.
+/// up have no such list, so it is made from the same version once more. Without a pack there is none.
 async fn list(
     site: &Site<'_>,
     old: &Site<'_>,
     host: &super::minecraft::Host,
     server: &Minecraft,
 ) -> Result<String, Failure> {
+    if server.about.pack.is_empty() {
+        return Ok(String::new());
+    }
     let lines = site.run("listed", &[&server.folder], &[]).await?;
     if let Some(list) = said(&lines, "list ") {
         return Ok(list);

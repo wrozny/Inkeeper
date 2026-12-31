@@ -125,6 +125,7 @@ class Window:
     RETURN, ESCAPE, CONTROL, SHIFT = "\n", "\x1b", "\x11", "\x10"
     TAB, UP, DOWN, LEFT, RIGHT, MENU = "\t", "\uf700", "\uf701", "\uf702", "\uf703", "\uf735"
     BACKSPACE = "\b"
+    HOME, END = "\uf729", "\uf72b"
 
     def __init__(self, env, program=GUI, **variables):
         self._port = free_port()

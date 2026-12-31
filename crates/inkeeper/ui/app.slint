@@ -9,6 +9,7 @@ import { FilesPane, FileDetails, AfterMenu, Drag } from "files.slint";
 import { ArchiveDialog, DropDialog, InstallDialog, NameDialog, RemoveFileDialog } from "file-dialogs.slint";
 import { Label } from "controls.slint";
 import { Editor, UnsavedDialog } from "editor.slint";
+import { LeavingDialog } from "leaving.slint";
 import { LeaveTerminalDialog, PasteDialog, TerminalPanel } from "terminal.slint";
 import { SetupsDialog } from "setups.slint";
 import { AccessDialog } from "access.slint";
@@ -64,9 +65,16 @@ export component App inherits Window {
 
     property <int> asks-unsaved: State.asks-unsaved;
     changed asks-unsaved => { unsaved.show(); }
+    // However it was closed: without an answer nothing goes on.
+    property <bool> unsaved-open: unsaved.is-open;
+    changed unsaved-open => {
+        if !root.unsaved-open {
+            Actions.stay();
+        }
+    }
     property <bool> dialog-open: settings.is-open || setups.is-open || server.is-open || remove-server.is-open
         || remove-file.is-open || name.is-open || drop.is-open || install.is-open || archive.is-open || unsaved.is-open
-        || paste.is-open || leave.is-open;
+        || paste.is-open || leave.is-open || leaving.is-open || access.is-open;
     // The middle of the window changes and takes the focus of its buttons with it. Without any focus
     // no key would arrive.
     property <bool> connected: State.link == Link.connected;
@@ -87,6 +95,8 @@ export component App inherits Window {
     }
     property <int> asks-leave: State.asks-leave;
     changed asks-leave => { leave.show(); }
+    property <int> asks-ending: State.asks-ending;
+    changed asks-ending => { leaving.show(); }
     // The terminal gets its colours as values.
     property <bool> dark: Theme.dark;
     changed dark => { Actions.draw-terminal(); }
@@ -271,9 +281,6 @@ export component App inherits Window {
                             // Only hidden without a connection, so that nothing typed is lost.
                             if State.editor.id != 0: Editor {
                                 visible: State.link == Link.connected;
-                                property <string> typed: self.text;
-                                init => { root.typed = self.text; }
-                                changed typed => { root.typed = self.typed; }
                             }
                         }
                         if root.terminal-open && State.server.id != 0: Rectangle {
@@ -344,6 +351,11 @@ export component App inherits Window {
         height: root.height;
     }
 
+    leaving := LeavingDialog {
+        width: root.width;
+        height: root.height;
+    }
+
     setups := SetupsDialog {
         width: root.width;
         height: root.height;
@@ -399,12 +411,9 @@ export component App inherits Window {
         width: root.width;
         height: root.height;
     }
-    // What stands in the editor right now.
-    property <string> typed;
     unsaved := UnsavedDialog {
         width: root.width;
         height: root.height;
-        text: root.typed;
     }
 
     if !root.maximized: Rectangle {
