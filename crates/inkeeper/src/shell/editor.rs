@@ -42,6 +42,8 @@ pub struct Editor {
     next: Option<Next>,
     /// The user does not want to save the text. It stays until it is really left.
     pub(super) given_up: bool,
+    /// The user has answered that the text is saved first.
+    saves_first: bool,
     last: i32,
     /// The lines in sight, and what is drawn in them.
     lines: Rc<VecModel<EditorLine>>,
@@ -609,12 +611,14 @@ impl Shell {
             return !stays && self.ends_something(next, given_up);
         }
         self.editor.next = Some(next);
+        self.editor.saves_first = false;
         self.state(|state| state.set_asks_unsaved(state.get_asks_unsaved() + 1));
         true
     }
 
     /// The user wants to save first. What had to wait goes on once that has worked.
     pub fn save_and_go_on(&mut self) {
+        self.editor.saves_first = true;
         self.save_file(false, false, String::new());
     }
 
@@ -625,8 +629,11 @@ impl Shell {
         }
     }
 
+    /// The question was closed. Unless it was answered nothing goes on.
     pub fn stay(&mut self) {
-        self.editor.next = None;
+        if !self.editor.saves_first {
+            self.editor.next = None;
+        }
     }
 
     pub(super) fn go_on(&mut self, next: Next) {

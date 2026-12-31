@@ -621,20 +621,11 @@ export component Editor inherits Rectangle {
 
 // A text would be lost: when another file is opened, the editor or the window is closed.
 export component UnsavedDialog inherits Dialog {
-    property <bool> answered;
     // A save that was on its way has ended, and what had to wait goes on.
     property <bool> changes: State.editor-changed;
     changed changes => {
-        if root.is-open && !root.changes {
+        if !root.changes {
             root.close();
-        }
-    }
-    // Also with Escape or beside the card nothing goes on.
-    changed is-open => {
-        if root.is-open {
-            root.answered = false;
-        } else if !root.answered {
-            Actions.stay();
         }
     }
     title: @tr("Save the changes?");
@@ -654,7 +645,6 @@ export component UnsavedDialog inherits Dialog {
             label: @tr("Do not save");
             danger: true;
             clicked => {
-                root.answered = true;
                 root.close();
                 Actions.drop-and-go-on();
             }
@@ -663,7 +653,6 @@ export component UnsavedDialog inherits Dialog {
             label: @tr("Save");
             main: true;
             clicked => {
-                root.answered = true;
                 root.close();
                 Actions.save-and-go-on();
             }

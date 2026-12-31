@@ -220,11 +220,7 @@ fn connect(app: &App) {
 
     actions.on_edit_file(|id| with_shell(|s| s.edit_file(id as u32)));
     actions.on_save_file(|anyway, admin, password| {
-        with_shell(|s| {
-            // The question what to do with the text may have been closed without an answer.
-            s.stay();
-            s.save_file(anyway, admin, password.into())
-        })
+        with_shell(|s| s.save_file(anyway, admin, password.into()));
     });
     actions.on_save_and_go_on(|| with_shell(Shell::save_and_go_on));
     actions.on_drop_and_go_on(|| with_shell(Shell::drop_and_go_on));

@@ -65,6 +65,13 @@ export component App inherits Window {
 
     property <int> asks-unsaved: State.asks-unsaved;
     changed asks-unsaved => { unsaved.show(); }
+    // However it was closed: without an answer nothing goes on.
+    property <bool> unsaved-open: unsaved.is-open;
+    changed unsaved-open => {
+        if !root.unsaved-open {
+            Actions.stay();
+        }
+    }
     property <bool> dialog-open: settings.is-open || setups.is-open || server.is-open || remove-server.is-open
         || remove-file.is-open || name.is-open || drop.is-open || install.is-open || archive.is-open || unsaved.is-open
         || paste.is-open || leave.is-open || leaving.is-open || access.is-open;

@@ -1122,6 +1122,8 @@ def window_editor(env):
     window.key("O")
     window.shortcut("s")
     window.wait(lambda: other.read_text() == "Oother")
+    window.hides("Saving…")
+    window.shows(content("other.txt"), "TextInput")
     window.key(window.BACKSPACE)
     window.shortcut("s")
     window.wait(lambda: other.read_text() == "other")
@@ -1173,9 +1175,22 @@ def window_editor_slow(env):
     window.wait(lambda: note.read_text() == "bcdea", 20)
     window.wait(lambda: not window.all(content("note.txt"), "TextInput"), 20)
 
-    # A save that ends while the question is open answers it.
+    # Escape leaves the question, also when the save ends after it.
     menu(window, "note.txt", "Edit")
     window.wait(lambda: window.all(content("note.txt"), "TextInput"), 20)
+    window.key("g")
+    window.shortcut("s")
+    window.shows("Saving…")
+    window.click("Close file")
+    window.shows("Save the changes?", "Groupbox")
+    window.key(window.ESCAPE)
+    window.hides("Save the changes?", "Groupbox")
+    assert window.all("Saving…"), "too late to tell"
+    window.wait(lambda: not window.all("Saving…"), 20)
+    window.shows(content("note.txt"), "TextInput")
+    window.key(window.BACKSPACE)
+
+    # A save that ends while the question is open answers it.
     window.key("f")
     window.shortcut("s")
     window.shows("Saving…")
