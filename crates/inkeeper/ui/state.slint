@@ -3,7 +3,7 @@
 export enum ToastKind {
     settings-not-saved, settings-set-aside, settings-locked,
     servers-not-saved, servers-set-aside, servers-locked,
-    downloaded, downloaded-partly, uploaded-partly, work-stopped,
+    downloaded, downloaded-partly, uploaded-partly,
     download-failed, download-denied, download-missing, disk-full,
     upload-failed, upload-denied, upload-missing, server-full,
     remove-failed, remove-denied, remove-protected,
@@ -63,6 +63,9 @@ export struct WorkInfo {
     kind: WorkKind, name: string, percent: int, amount: string, count: int, step: int, waiting: int, running: bool,
 }
 // The count tells how many are chosen together with this one.
+// What would end with the connection: a program in a terminal, whose name may be unknown, or work.
+export struct Ending { program: bool, kind: WorkKind, name: string }
+
 export struct FileInfo {
     id: int, name: string, path: string, size: string, modified: string, can-edit: bool, archive: bool, count: int,
 }
@@ -282,6 +285,13 @@ export global State {
     in property <string> paste-text;
     // Rises when a terminal is to be closed in which a program runs. Its name may be unknown.
     in-out property <int> asks-leave;
+    // Rises when the server or the app is to be left although something runs there. Not all of it may fit
+    // into the list, and the server may not have told what runs in the terminals.
+    in-out property <int> asks-ending;
+    in property <[Ending]> endings;
+    in property <int> more-endings;
+    in property <bool> endings-unknown;
+    in property <bool> ending-quits;
     in property <int> leaving;
     in property <string> running;
 }
@@ -429,6 +439,8 @@ export global Actions {
     callback stay();
     // False when the user has to answer something first.
     callback may-quit() -> bool;
+    // Ends what still runs and goes on.
+    callback leave();
     // Text, wanted, where to start, and whether to go backwards.
     pure callback find(string, string, int, bool) -> Found;
     // The text with a tab in the place of what stands between two offsets.

@@ -546,9 +546,6 @@ msgstr "Terminal (Ctrl+`)"
 msgid "Terminal {}"
 msgstr "Terminal {}"
 
-msgid "The connection to the server was closed before all files were done."
-msgstr "Połączenie z serwerem zostało zamknięte, zanim skończono wszystkie pliki."
-
 msgid "The connection was lost while unpacking {}"
 msgstr "Utracono połączenie podczas wypakowywania {}"
 
@@ -1466,3 +1463,27 @@ msgstr "Kopiowanie na serwerze…"
 
 msgid "Copying {}"
 msgstr "Kopiowanie {}"
+
+msgid "Close Inkeeper?"
+msgstr "Zamknąć Inkeepera?"
+
+msgid "Leave this server?"
+msgstr "Opuścić ten serwer?"
+
+msgid "This is still running and will be stopped:"
+msgstr "To jeszcze działa i zostanie przerwane:"
+
+msgid "“{}” in a terminal"
+msgstr "„{}” w terminalu"
+
+msgid "and {} more"
+msgstr "i jeszcze {}"
+
+msgid "The server does not tell whether programs are running in the terminals. They would be stopped."
+msgstr "Serwer nie mówi, czy w terminalach działają jakieś programy. Zostałyby przerwane."
+
+msgid "Stay"
+msgstr "Zostań"
+
+msgid "Close anyway"
+msgstr "Zamknij mimo to"

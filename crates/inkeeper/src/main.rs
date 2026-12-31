@@ -87,6 +87,7 @@ fn connect(app: &App) {
     drag_in::listen(app);
     let actions = app.global::<Actions>();
     actions.on_may_quit(|| with_shell(|s| s.may_quit()));
+    actions.on_leave(|| with_shell(Shell::leave));
     actions.on_choose_language(|place| with_shell(|s| s.choose_language(place as usize)));
     actions.on_choose_theme(|place| with_shell(|s| s.choose_theme(place as usize)));
     actions.on_toast_action(|id| with_shell(|s| s.toast_action(id)));

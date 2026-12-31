@@ -224,6 +224,13 @@ impl Shell {
         });
     }
 
+    /// The terminals that have not ended, from the oldest to the newest: whether each is the console of a
+    /// service, which goes on without it.
+    pub(super) fn running_terminals(&self) -> Vec<bool> {
+        let running = self.terminals.list.iter().filter(|one| !one.ended);
+        running.map(|one| one.service.is_some()).collect()
+    }
+
     pub fn close_terminal(&mut self, id: i32) {
         let Some(place) = self.terminals.list.iter().position(|one| one.id == id) else {
             return;

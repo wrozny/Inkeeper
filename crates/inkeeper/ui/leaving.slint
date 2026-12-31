@@ -1,0 +1,53 @@
+import { Label, TextButton, Icon } from "controls.slint";
+import { Dialog } from "dialog.slint";
+import { WorkText } from "files.slint";
+import { Actions, State } from "state.slint";
+
+// Something still runs that would end with the connection: when the server or the app is left.
+export component LeavingDialog inherits Dialog {
+    function leave() {
+        root.close();
+        Actions.leave();
+    }
+    accepted => { root.leave(); }
+    card-width: 440px;
+    title: State.ending-quits ? @tr("Close Inkeeper?") : @tr("Leave this server?");
+    if State.endings.length > 0: Label {
+        text: @tr("This is still running and will be stopped:");
+        wrap: word-wrap;
+    }
+    if State.endings.length > 0: VerticalLayout {
+        spacing: 6px;
+        for ending in State.endings: HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Icon { source: ending.program ? @image-url("icons/terminal.svg") : @image-url("icons/file.svg"); }
+            }
+            Label {
+                horizontal-stretch: 1;
+                text: ending.program ? @tr("“{}” in a terminal", ending.name) : WorkText.title(ending.kind, ending.name);
+                overflow: elide;
+            }
+        }
+        if State.more-endings > 0: Label { text: @tr("and {} more", State.more-endings); }
+    }
+    if State.endings-unknown: Label {
+        text: @tr("The server does not tell whether programs are running in the terminals. They would be stopped.");
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        TextButton {
+            label: @tr("Stay");
+            clicked => { root.close(); }
+        }
+        TextButton {
+            label: @tr("Close anyway");
+            main: true;
+            danger: true;
+            clicked => { root.leave(); }
+        }
+    }
+}

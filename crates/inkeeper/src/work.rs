@@ -261,13 +261,11 @@ impl Work {
         jobs
     }
 
-    /// Forgets everything and tells whether something was unfinished.
-    pub fn clear(&mut self) -> bool {
-        let unfinished = !self.queue.is_empty();
+    /// Forgets everything.
+    pub fn clear(&mut self) {
         self.pause();
         self.failed.clear();
         self.queue.clear();
-        unfinished
     }
 
     pub fn shown(&self) -> Option<Shown<'_>> {
@@ -289,6 +287,14 @@ impl Work {
             step,
             waiting: self.queue.len() - 1,
         })
+    }
+
+    pub fn jobs(&self) -> impl Iterator<Item = &Job> {
+        self.queue.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
     }
 
     /// Whether the Minecraft in this folder is being updated, or will be.

@@ -7,12 +7,14 @@ use inkeeper_core::{
     files::{Entry, Problem, split},
 };
 
-/// What has to wait until the user has said what happens to an unsaved text.
+/// What has to wait until the user has said what happens to an unsaved text, or to what still runs.
 #[derive(Clone)]
 pub enum Next {
     Close,
     Open(u32),
     Server(u32),
+    /// One that was added, or has another address or user now.
+    Changed(u32),
     RemoveServer(u32),
     Disconnect,
     Quit,
@@ -27,6 +29,8 @@ pub struct Editor {
     refused: Vec<(ToastKind, Vec<u8>, Entry)>,
     asked: Option<(Vec<u8>, Entry)>,
     next: Option<Next>,
+    /// The user does not want to save the text. It stays until it is really left.
+    pub(super) given_up: bool,
     last: i32,
 }
 
@@ -180,6 +184,7 @@ impl Shell {
                 }
                 self.refresh_files();
                 if let Some(next) = self.editor.next.take() {
+                    self.state(|state| state.set_editor_changed(false));
                     self.go_on(next);
                 }
             }
@@ -254,12 +259,14 @@ impl Shell {
         }
     }
 
-    /// Asks the user when a text would be lost. Then the rest has to wait.
+    /// Asks the user when a text would be lost, or something that runs. Then the rest has to wait.
     pub(super) fn must_ask(&mut self, next: Next) -> bool {
         let mut changed = false;
         self.state(|state| changed = state.get_editor_changed());
-        if !changed || self.editor.open.is_none() {
-            return false;
+        let given_up = std::mem::take(&mut self.editor.given_up);
+        if !changed || self.editor.open.is_none() || given_up {
+            let stays = matches!(next, Next::Close | Next::Open(_));
+            return !stays && self.ends_something(next, given_up);
         }
         self.editor.next = Some(next);
         self.state(|state| state.set_asks_unsaved(state.get_asks_unsaved() + 1));
@@ -272,7 +279,7 @@ impl Shell {
     }
 
     pub fn drop_and_go_on(&mut self) {
-        self.forget_text();
+        self.editor.given_up = true;
         if let Some(next) = self.editor.next.take() {
             self.go_on(next);
         }
@@ -282,16 +289,18 @@ impl Shell {
         self.editor.next = None;
     }
 
-    fn go_on(&mut self, next: Next) {
-        self.state(|state| state.set_editor_changed(false));
+    pub(super) fn go_on(&mut self, next: Next) {
         match next {
             Next::Close => self.close_file(),
             Next::Open(id) => self.edit_file(id),
             Next::Server(id) => self.open_server(id),
+            Next::Changed(id) => self.open_changed(id),
             Next::RemoveServer(id) => self.remove_server(id),
             Next::Disconnect => self.disconnect(),
             Next::Quit => {
-                let _ = slint::quit_event_loop();
+                if self.may_quit() {
+                    let _ = slint::quit_event_loop();
+                }
             }
         }
     }

@@ -1288,12 +1288,81 @@ esac""")
     after = window.wait(lambda: window.value("Terminal", "TextInput") != before and window.value("Terminal", "TextInput"))
     assert int(after.split("x")[1]) > int(before.split("x")[1]) + 5
     window.wait(lambda: json.loads((env.home / "settings.json").read_text())["terminal_height"] > 400)
+    tool(env, "ps", "echo pts/0 10 10")
     window.click("Close window")
     assert window.process.wait(5) == 0
     window = env.window()
     connected(window)
     window.shortcut("`")
     window.wait(lambda: window.value("Terminal", "TextInput") == after)
+
+
+FRONT = """case "$*" in
+*ppid*) printf 'pts/0 10 25\\n' ;;
+*25) echo nano ;;
+esac"""
+
+
+@case
+def window_leaving(env):
+    """Whoever leaves a server or closes the window is asked once if that ends a program or work, also if
+    the server does not answer in time. Without anything that runs nobody is asked."""
+    (env.files / "a.tar").write_text("")
+    window, _, _ = with_files(env)
+    tool(env, "tar", "exec sleep 60")
+    window.shortcut("`")
+    says(window, "welcome")
+    tool(env, "ps", FRONT)
+    archive(window, "a.tar", "Unpack here")
+    window.shows("Unpacking a.tar")
+    window.click("Close window")
+    asks = window.inside("Close Inkeeper?")
+    asks.shows("“nano” in a terminal")
+    asks.shows("Unpacking a.tar")
+    asks.click("Stay")
+    window.hides("Close Inkeeper?", "Groupbox")
+    window.shows("Terminal 1", "Tab")
+    window.shows("Unpacking a.tar")
+
+    window.click("127.0.0.1")
+    window.click("Disconnect")
+    asks = window.inside("Leave this server?")
+    asks.shows("“nano” in a terminal")
+    asks.click("Close anyway")
+    window.hides("Unpacking a.tar")
+    window.hides("Terminal 1", "Tab")
+
+    # Only shells that wait, so nobody is asked.
+    tool(env, "ps", "echo pts/0 10 10")
+    window.click("Connect")
+    connected(window)
+    window.click("New terminal")
+    says(window, "welcome")
+    window.click("127.0.0.1")
+    window.click("Disconnect")
+    window.shows("Connect", "Button")
+
+    # A server that takes too long. A text goes first, and is still there for whoever stays.
+    tool(env, "ps", "exec sleep 5")
+    (env.files / "note.txt").write_text("note")
+    window.click("Connect")
+    connected(window)
+    window.click("New terminal")
+    says(window, "welcome")
+    menu(window, "note.txt", "Edit")
+    window.click(content("note.txt"), "TextInput")
+    window.key("x")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Do not save")
+    asks = window.inside("Close Inkeeper?")
+    asks.shows("The server does not tell whether programs are running in the terminals. They would be stopped.")
+    asks.click("Stay")
+    window.hides("Close Inkeeper?", "Groupbox")
+    assert "x" in window.value(content("note.txt"), "TextInput")
+    window.click("Close window")
+    window.inside("Save the changes?").click("Do not save")
+    window.inside("Close Inkeeper?").click("Close anyway")
+    assert window.process.wait(5) == 0
 
 
 @case

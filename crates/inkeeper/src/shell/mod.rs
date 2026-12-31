@@ -6,6 +6,7 @@ mod clipboard;
 mod drops;
 mod editor;
 mod jobs;
+mod leaving;
 mod machine;
 mod setups;
 mod terminals;
@@ -67,6 +68,7 @@ pub struct Shell {
     /// Shows how far the work is.
     progress: Timer,
     editor: editor::Editor,
+    leaving: leaving::Leaving,
     terminals: terminals::Terminals,
     /// What was dropped and waits for an answer.
     question: Option<drops::Question>,
@@ -137,6 +139,7 @@ impl Shell {
             work: Work::default(),
             progress: Timer::default(),
             editor: editor::Editor::default(),
+            leaving: leaving::Leaving::default(),
             terminals: terminals::Terminals::default(),
             question: None,
             rest: drops::Rest::default(),
@@ -428,12 +431,25 @@ impl Shell {
         if renamed_only && id == self.current && self.connection.is_some() {
             self.show_servers();
         } else {
-            self.drop_connection();
-            // Another address or user means other files.
-            self.forget_files();
-            self.open_server(id);
+            self.show_servers();
+            // The text of the same server stays open.
+            self.editor.given_up = id == self.current;
+            self.open_changed(id);
         }
         true
+    }
+
+    /// Another address or user means other files, also when the server is the one on the screen.
+    pub(super) fn open_changed(&mut self, id: u32) {
+        if self.must_ask(Next::Changed(id)) {
+            return;
+        }
+        if id != self.current {
+            self.forget_text();
+        }
+        self.drop_connection();
+        self.forget_files();
+        self.open_server(id);
     }
 
     pub fn remove_server(&mut self, id: u32) {
@@ -705,9 +721,7 @@ impl Shell {
     }
 
     fn forget_files(&mut self) {
-        if self.work.clear() {
-            self.toasts.show(ToastKind::WorkStopped, "");
-        }
+        self.work.clear();
         self.show_work();
         self.stop_looking();
         self.question = None;

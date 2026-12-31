@@ -196,6 +196,21 @@ component FileLine inherits Rectangle {
     }
 }
 
+export global WorkText {
+    pure public function title(kind: WorkKind, name: string) -> string {
+        kind == WorkKind.upload ? @tr("Uploading {}", name)
+            : kind == WorkKind.remove ? @tr("Deleting {}", name)
+            : kind == WorkKind.copy ? @tr("Copying {}", name)
+            : kind == WorkKind.extract ? @tr("Unpacking {}", name)
+            : kind == WorkKind.pack ? @tr("Packing {}", name)
+            : kind == WorkKind.install ? @tr("Installing {}", name)
+            : kind == WorkKind.set-up ? @tr("Setting up {}", name)
+            : kind == WorkKind.update ? @tr("Updating {}", name)
+            : kind == WorkKind.add-mod ? @tr("Adding {}", name)
+            : @tr("Downloading {}", name)
+    }
+}
+
 // What is being done with the files, below the tree.
 component WorkStrip inherits Rectangle {
     property <bool> sets-up: State.work.kind == WorkKind.set-up || State.work.kind == WorkKind.update;
@@ -210,16 +225,7 @@ component WorkStrip inherits Rectangle {
         : State.work.amount != "" ? @tr("{} so far", State.work.amount)
         : State.work.percent < 0 ? @tr("Starting…")
         : @tr("{}%", State.work.percent);
-    property <string> title: State.work.kind == WorkKind.upload ? @tr("Uploading {}", State.work.name)
-        : State.work.kind == WorkKind.remove ? @tr("Deleting {}", State.work.name)
-        : State.work.kind == WorkKind.copy ? @tr("Copying {}", State.work.name)
-        : State.work.kind == WorkKind.extract ? @tr("Unpacking {}", State.work.name)
-        : State.work.kind == WorkKind.pack ? @tr("Packing {}", State.work.name)
-        : State.work.kind == WorkKind.install ? @tr("Installing {}", State.work.name)
-        : State.work.kind == WorkKind.set-up ? @tr("Setting up {}", State.work.name)
-        : State.work.kind == WorkKind.update ? @tr("Updating {}", State.work.name)
-        : State.work.kind == WorkKind.add-mod ? @tr("Adding {}", State.work.name)
-        : @tr("Downloading {}", State.work.name);
+    property <string> title: WorkText.title(State.work.kind, State.work.name);
     height: 58px;
     accessible-role: progress-indicator;
     accessible-label: root.title;

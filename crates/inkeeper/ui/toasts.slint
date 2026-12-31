@@ -44,7 +44,7 @@ component Toast inherits Rectangle {
             ? @tr("The list of servers could not be read")
         : root.downloaded ? @tr("Downloaded")
         : root.kind == ToastKind.uploaded-partly ? @tr("Uploaded")
-        : root.kind == ToastKind.work-stopped || root.kind == ToastKind.update-stopped ? @tr("Stopped")
+        : root.kind == ToastKind.update-stopped ? @tr("Stopped")
         : root.kind == ToastKind.server-full ? @tr("The disk of the server is full")
         : root.not-uploaded ? @tr("Not uploaded")
         : root.not-copied ? @tr("Not copied")
@@ -73,8 +73,7 @@ component Toast inherits Rectangle {
             ? @tr("Left out: {0}. They cannot be read here or replaced on the server, or are links to folders.\n{1}", toast.count, toast.detail)
         : root.kind == ToastKind.downloaded-partly || root.kind == ToastKind.packed-partly
             ? @tr("Left out: {}. These are files without permission to read, special files and links to folders.", toast.detail)
-        : root.kind == ToastKind.work-stopped
-            ? @tr("The connection to the server was closed before all files were done.")
+
         : root.kind == ToastKind.upload-denied ? @tr("No permission to write to {}", toast.detail)
         : root.kind == ToastKind.upload-missing ? @tr("{} is no longer on the server", toast.detail)
         : root.kind == ToastKind.server-full ? @tr("There is no room on the server for {}", toast.detail)
