@@ -12,7 +12,7 @@ component Toast inherits Rectangle {
     in property <ToastRow> toast;
     property <ToastKind> kind: root.toast.kind;
     property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved
-        || root.not-downloaded || root.not-uploaded || root.not-removed || root.not-unpacked || root.not-packed
+        || root.not-downloaded || root.not-uploaded || root.not-copied || root.not-removed || root.not-unpacked || root.not-packed
         || root.kind == ToastKind.install-stopped || root.not-set-up;
     property <bool> not-set-up: root.kind == ToastKind.setup-failed || root.kind == ToastKind.setup-offline
         || root.kind == ToastKind.setup-key || root.kind == ToastKind.setup-processor || root.kind == ToastKind.setup-no-version
@@ -23,6 +23,8 @@ component Toast inherits Rectangle {
     property <bool> not-uploaded: root.kind == ToastKind.upload-failed || root.kind == ToastKind.upload-denied
         || root.kind == ToastKind.upload-missing;
     property <bool> not-removed: root.kind == ToastKind.remove-failed || root.kind == ToastKind.remove-denied;
+    property <bool> not-copied: root.kind == ToastKind.copy-failed || root.kind == ToastKind.copy-denied
+        || root.kind == ToastKind.copy-stopped;
     property <bool> not-unpacked: root.kind == ToastKind.extract-failed || root.kind == ToastKind.extract-denied
         || root.kind == ToastKind.extract-stopped || root.kind == ToastKind.server-full;
     property <bool> not-packed: root.kind == ToastKind.pack-failed || root.kind == ToastKind.pack-denied
@@ -45,6 +47,7 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.work-stopped || root.kind == ToastKind.update-stopped ? @tr("Stopped")
         : root.kind == ToastKind.server-full ? @tr("The disk of the server is full")
         : root.not-uploaded ? @tr("Not uploaded")
+        : root.not-copied ? @tr("Not copied")
         : root.not-removed || root.kind == ToastKind.remove-protected ? @tr("Not deleted")
         : root.not-unpacked || root.kind == ToastKind.extract-password ? @tr("Not unpacked")
         : root.kind == ToastKind.packed-partly ? @tr("Packed")
@@ -81,6 +84,8 @@ component Toast inherits Rectangle {
             ? @tr("Left in total: {0}. Everything else is deleted. The first one: {1}", toast.count, toast.detail)
         : root.kind == ToastKind.remove-denied ? @tr("No permission to delete {}", toast.detail)
         : root.kind == ToastKind.remove-protected ? @tr("The server needs {} to work.", toast.detail)
+        : root.kind == ToastKind.copy-denied ? @tr("No permission to read all of it or to write to the folder:\n{}", toast.detail)
+        : root.kind == ToastKind.copy-stopped ? @tr("The connection was lost while copying {}", toast.detail)
         : root.kind == ToastKind.extract-denied ? @tr("No permission to read {} or to write beside it", toast.detail)
         : root.kind == ToastKind.extract-password
             ? @tr("{} is protected by a password. Unpack it in the terminal.", toast.detail)

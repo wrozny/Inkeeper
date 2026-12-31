@@ -2,6 +2,7 @@
 
 mod access;
 mod arrange;
+mod clipboard;
 mod drops;
 mod editor;
 mod jobs;
@@ -10,6 +11,7 @@ mod setups;
 mod terminals;
 
 pub use editor::find;
+pub use setups::megabytes;
 
 use crate::{
     AgentInfo, App, FileInfo, FileMove, FormProblem, Link as LinkState, PickedFile, Problem,
@@ -72,6 +74,8 @@ pub struct Shell {
     rest: drops::Rest,
     /// What was made on the server and is chosen once the tree has it.
     awaited: Option<Vec<u8>>,
+    /// Files of the server to be pasted somewhere.
+    copied: Vec<Vec<u8>>,
     setups: setups::Setups,
     look: Option<arrange::Look>,
     /// A program the user may want to install, and what for.
@@ -137,6 +141,7 @@ impl Shell {
             question: None,
             rest: drops::Rest::default(),
             awaited: None,
+            copied: Vec::new(),
             setups: setups::Setups::default(),
             look: None,
             install: None,
@@ -707,6 +712,7 @@ impl Shell {
         self.stop_looking();
         self.question = None;
         self.awaited = None;
+        self.forget_copied();
         self.install = None;
         self.close_terminals();
         self.forget_setups();

@@ -7,6 +7,7 @@ export enum ToastKind {
     download-failed, download-denied, download-missing, disk-full,
     upload-failed, upload-denied, upload-missing, server-full,
     remove-failed, remove-denied, remove-protected,
+    copy-failed, copy-denied, copy-stopped,
     extract-failed, extract-denied, extract-password, extract-stopped,
     packed-partly, pack-failed, pack-denied, pack-stopped,
     install-failed, install-denied, install-unknown, install-stopped,
@@ -55,7 +56,7 @@ export struct FileRow {
     // The folder that an archive would get for itself; empty for one that holds a single file.
     archive: bool, own-folder: string,
 }
-export enum WorkKind { download, upload, remove, extract, pack, install, set-up, update, add-mod }
+export enum WorkKind { download, upload, remove, copy, extract, pack, install, set-up, update, add-mod }
 // The percentage is -1 while it is unknown; then the amount says how much has come so far. The count
 // is for deleting, the step for setting something up. Without a name there is no work.
 export struct WorkInfo {
@@ -118,15 +119,15 @@ export enum AdminState {
     idle, busy, password, wrong, denied, for-now, nothing-blocks, port-taken, same-address, offline, processor, failed,
 }
 export struct AdminInfo { folder: string, state: AdminState, detail: string }
-// What can be set for one. The memory is its place in `State.options-memory`, -1 when it is unknown.
+// What can be set for one. The memory is in gigabytes, empty when it is unknown.
 export struct SetupOptions {
-    memory: int, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
+    memory: string, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
 }
 export enum OptionsState { loading, ready, saving, saved }
 // A file in the folder of the mods, or one that was taken out and can be put back.
 export struct ModRow { file: string, removed: bool }
-// The kind is its place in the list of the dialog, the memory in the list of `State`.
-export struct SetupDraft { kind: int, name: string, game: string, memory: int, project: int, version: int }
+// The kind is its place in the list of the dialog, the memory in gigabytes.
+export struct SetupDraft { kind: int, name: string, game: string, memory: string, project: int, version: int }
 export struct VersionRow { name: string, finished: bool }
 // A modpack or a mod of CurseForge.
 export struct ProjectRow { id: int, name: string, summary: string }
@@ -219,7 +220,7 @@ export global State {
     // Rises whenever such work has succeeded.
     in property <int> admin-done;
     in property <SetupOptions> options;
-    in property <[string]> options-memory;
+
     in property <OptionsState> options-state;
     // Why they cannot be read or saved.
     in property <string> options-problem;
@@ -229,7 +230,10 @@ export global State {
     in property <[ModRow]> mods;
     in property <bool> mods-busy;
     in property <string> mods-problem;
-    in property <[string]> memory-choices;
+    // What the server has, in gigabytes and empty when it is unknown, and what the system leaves of it, in
+    // megabytes.
+    in property <string> server-memory;
+    in property <int> free-memory;
     in property <[string]> games;
     in property <bool> games-busy;
     in property <WebProblem> games-problem;
@@ -326,6 +330,12 @@ export global Actions {
     // Shows what is in an archive.
     callback look-into(int);
     callback stop-looking();
+    // Keeps them in mind, for a folder of the server or, through the clipboard, for one of Windows.
+    callback copy-files(int);
+    // Whether there is something to paste: files of the server, or of Windows, which are uploaded.
+    callback can-paste() -> bool;
+    // Into this folder, or beside this file.
+    callback paste-files(int);
     // The whole paths, each on a line of its own.
     callback paths-of(int) -> string;
     // The path without its last name.
@@ -390,8 +400,10 @@ export global Actions {
     callback find-games(int);
     // Modpacks, or mods that fit to the setup in this folder.
     callback search-projects(string, string);
-    // The place of the memory that suits a kind on this server.
-    callback memory-for(int) -> int;
+    // The gigabytes that suit a kind on this server.
+    callback memory-for(int) -> string;
+    // Gigabytes as they are typed, 0 when that is no number.
+    pure callback megabytes(string) -> int;
     callback create-setup(SetupDraft);
     callback add-mod(string, int, int, string);
     callback save-key(string);

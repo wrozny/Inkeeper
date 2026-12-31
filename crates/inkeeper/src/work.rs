@@ -2,7 +2,7 @@
 
 use crate::{ToastKind, WorkKind};
 use inkeeper_core::{
-    extract,
+    arrange, extract,
     files::{Entry, join},
     pack, remove,
     setups::{
@@ -38,6 +38,11 @@ pub enum Job {
     Remove {
         path: Vec<u8>,
         entry: Entry,
+    },
+    /// Into another folder of the server.
+    Copy {
+        paths: Vec<Vec<u8>>,
+        folder: Vec<u8>,
     },
     /// Into this folder, or into a new one beside the archive.
     Extract {
@@ -91,6 +96,7 @@ pub enum Outcome {
     Downloaded(Result<transfer::Copied, transfer::Failure>),
     Uploaded(Result<upload::Sent, upload::Failure>),
     Removed(Result<(), remove::Failure>),
+    Copied(Result<Vec<u8>, arrange::NotCopied>),
     Extracted(Result<Vec<u8>, extract::Failure>),
     Packed(Result<pack::Packed, extract::Failure>),
     Installed(Result<(), tools::Failure>),
@@ -105,6 +111,7 @@ impl Job {
             Self::Download { .. } => WorkKind::Download,
             Self::Upload { .. } => WorkKind::Upload,
             Self::Remove { .. } => WorkKind::Remove,
+            Self::Copy { .. } => WorkKind::Copy,
             Self::Extract { .. } => WorkKind::Extract,
             Self::Pack { .. } => WorkKind::Pack,
             Self::Install { .. } => WorkKind::Install,
@@ -120,6 +127,7 @@ impl Job {
             Self::Download { path, .. }
             | Self::Remove { path, .. }
             | Self::Extract { path, .. } => path.clone(),
+            Self::Copy { paths, .. } => paths.first().cloned().unwrap_or_default(),
             Self::Pack { folder, name, .. } => join(folder, name),
             Self::Install { tool, .. } => tool.clone().into_bytes(),
             Self::SetUp { order, .. } => order.name.clone().into_bytes(),
@@ -213,7 +221,8 @@ impl Work {
         let alone = |job: &Job| {
             matches!(
                 job,
-                Job::Extract { .. }
+                Job::Copy { .. }
+                    | Job::Extract { .. }
                     | Job::Pack { .. }
                     | Job::Install { .. }
                     | Job::SetUp { .. }

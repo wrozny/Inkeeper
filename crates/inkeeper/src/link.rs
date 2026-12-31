@@ -297,6 +297,9 @@ impl Link {
 
 async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progress) -> Outcome {
     match job {
+        Job::Copy { paths, folder } => {
+            return Outcome::Copied(arrange::copy_into(connection, &paths, &folder).await);
+        }
         Job::Extract { path, folder } => {
             let place = folder.as_deref().map_or(Place::OwnFolder, Place::Folder);
             return Outcome::Extracted(extract(connection, &path, place).await);
@@ -371,7 +374,8 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             Ok(files) => remove(&files, &path, &entry, progress).await,
             Err(problem) => Err(remove::Failure::Gone(format!("{problem:?}"))),
         }),
-        Job::Extract { .. }
+        Job::Copy { .. }
+        | Job::Extract { .. }
         | Job::Pack { .. }
         | Job::Install { .. }
         | Job::SetUp { .. }
@@ -430,6 +434,7 @@ pub fn is_gone(outcome: &Outcome) -> bool {
         Outcome::Downloaded(Err(transfer::Failure::Server(Problem::Gone(_))))
             | Outcome::Uploaded(Err(upload::Failure::Server(Problem::Gone(_))))
             | Outcome::Removed(Err(remove::Failure::Gone(_)))
+            | Outcome::Copied(Err(arrange::NotCopied::Gone(_)))
             | Outcome::Extracted(Err(extract::Failure::Gone(_)))
             | Outcome::Packed(Err(extract::Failure::Gone(_)))
             | Outcome::Installed(Err(tools::Failure::Gone(_)))

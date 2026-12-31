@@ -862,6 +862,58 @@ def window_arrange(env):
 
 
 @case
+def window_copy(env):
+    """Copied files are pasted within the server, beside what is there. Files of Windows are uploaded, and
+    without anything to paste nothing is offered."""
+    (env.files / "docs" / "inner").mkdir(parents=True)
+    (env.files / "note.txt").write_text("note")
+    from_windows = env.path / "from windows.txt"
+    from_windows.write_text("windows")
+    clipboard = env.path / "clipboard"
+    clipboard.write_text("")
+    window, _, _ = with_files(env, INKEEPER_CLIPBOARD=str(clipboard))
+    docs = env.files / "docs"
+    window.click("docs", "ListItem", button="Right")
+    window.shows("Copy path")
+    window.hides("Paste")
+    window.click("New file…")
+    window.key(window.ESCAPE)
+
+    menu(window, "note.txt", "Copy")
+    menu(window, "docs", "Paste")
+    chosen(window, "note.txt")
+    window.wait(lambda: (docs / "note.txt").read_text() == "note")
+    menu(window, "docs", "Paste")
+    chosen(window, "note (2).txt")
+    assert (docs / "note (2).txt").read_text() == "note"
+
+    # With the keyboard. A folder that was copied and is still chosen gets its copy beside itself.
+    window.click("docs", "ListItem")
+    chosen(window, "docs")
+    window.shortcut("c")
+    window.shortcut("v")
+    chosen(window, "docs (2)")
+    assert sorted(path.name for path in (env.files / "docs (2)").iterdir()) == ["inner", "note (2).txt", "note.txt"]
+    window.click("docs", "ListItem")
+    menu(window, "inner", "Paste")
+    window.shows("Nothing was changed")
+    window.click("Close")
+
+    # What was copied last counts.
+    clipboard.write_text(str(from_windows), encoding="utf-8")
+    menu(window, "inner", "Paste")
+    window.wait(lambda: (docs / "inner" / "from windows.txt").read_text() == "windows")
+    clipboard.write_text("")
+    window.shows("from windows.txt", "ListItem")
+
+    # What is gone by now is named.
+    menu(window, "from windows.txt", "Copy")
+    (docs / "inner" / "from windows.txt").unlink()
+    menu(window, "docs", "Paste")
+    window.wait(lambda: "/home/ubuntu/docs/inner/from windows.txt" in window.value("Message"))
+
+
+@case
 def window_move(env):
     """Files dragged onto a folder are moved after a question, which can be given up for good. The
     settings bring it back. Nothing is replaced, and a folder never goes into itself."""

@@ -966,9 +966,6 @@ msgstr "Nie można pobrać listy wersji. Czy ten komputer ma internet?"
 msgid "Search modpacks"
 msgstr "Szukaj paczek modów"
 
-msgid "Memory"
-msgstr "Pamięć"
-
 msgid "I accept the terms of Minecraft: aka.ms/MinecraftEULA"
 msgstr "Akceptuję warunki Minecrafta: aka.ms/MinecraftEULA"
 
@@ -1445,3 +1442,27 @@ msgstr "Dodaj stronę"
 
 msgid "example.com"
 msgstr "example.com"
+
+msgid "Memory (GB)"
+msgstr "Pamięć (GB)"
+
+msgid "At least 1"
+msgstr "Co najmniej 1"
+
+msgid "This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended."
+msgstr "Ten serwer ma {} GB pamięci, a część potrzebuje też system. Jeśli Minecraft zajmie więcej, niż zostanie, zacznie bardzo zwalniać albo zostanie zamknięty."
+
+msgid "Not copied"
+msgstr "Nie skopiowano"
+
+msgid "No permission to read all of it or to write to the folder:\n{}"
+msgstr "Brak uprawnień, żeby wszystko odczytać albo zapisać w folderze:\n{}"
+
+msgid "The connection was lost while copying {}"
+msgstr "Utracono połączenie podczas kopiowania {}"
+
+msgid "Copying on the server…"
+msgstr "Kopiowanie na serwerze…"
+
+msgid "Copying {}"
+msgstr "Kopiowanie {}"

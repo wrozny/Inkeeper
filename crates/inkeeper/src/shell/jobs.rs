@@ -9,7 +9,7 @@ use crate::{
     work::{Job, Outcome, Then},
 };
 use inkeeper_core::{
-    arrange::is_inside,
+    arrange::{NotCopied, is_inside},
     extract::{self, Failure},
     files::{Entry, Problem, split},
     key_files,
@@ -211,6 +211,7 @@ impl Shell {
     pub(super) fn pause_work(&mut self) {
         if let Some(job) = self.work.pause() {
             let kind = match job {
+                Job::Copy { .. } => ToastKind::CopyStopped,
                 Job::Pack { .. } => ToastKind::PackStopped,
                 Job::Install { .. } => ToastKind::InstallStopped,
                 Job::SetUp { .. } | Job::AddMod { .. } => ToastKind::SetupStopped,
@@ -300,6 +301,10 @@ impl Shell {
                 let names = first_lines(&sent.skipped.join("\n"));
                 (count > 0).then_some((ToastKind::UploadedPartly, names))
             }
+            Outcome::Copied(Ok(path)) => {
+                self.awaited = Some(path);
+                None
+            }
             Outcome::Extracted(Ok(_)) => None,
             Outcome::Removed(Ok(())) => {
                 self.text_is_gone(&job.path());
@@ -311,6 +316,7 @@ impl Shell {
             Outcome::Downloaded(Err(failure)) => Some(not_downloaded(failure, path)),
             Outcome::Uploaded(Err(failure)) => Some(not_uploaded(failure, &job, path)),
             Outcome::Removed(Err(failure)) => Some(not_removed(failure, path)),
+            Outcome::Copied(Err(failure)) => Some(not_copied(failure, &job, path)),
             Outcome::Extracted(Err(failure)) => Some(not_extracted(failure, path)),
             Outcome::Packed(Err(failure)) => Some(not_packed(failure, path)),
             Outcome::SetUp(Ok(made)) => Some((ToastKind::SetupDone, made.about.name)),
@@ -471,6 +477,24 @@ fn not_removed(failure: remove::Failure, path: String) -> Message {
         ),
         Failure::Left { path, .. } => (ToastKind::RemoveFailed, readable(&path)),
         Failure::Gone(reason) => (ToastKind::RemoveFailed, with_reason(&path, &reason)),
+    }
+}
+
+fn not_copied(failure: NotCopied, job: &Job, path: String) -> Message {
+    match failure {
+        NotCopied::Missing(path) => (ToastKind::ChangeMissing, readable(&path)),
+        NotCopied::Inside(path) => (ToastKind::MoveInside, readable(&path)),
+        NotCopied::Denied => {
+            let folder = match job {
+                Job::Copy { folder, .. } => readable(folder),
+                _ => String::new(),
+            };
+            (ToastKind::CopyDenied, format!("{path}\n{folder}"))
+        }
+        NotCopied::DiskFull => (ToastKind::ServerFull, path),
+        NotCopied::Other(reason) | NotCopied::Gone(reason) => {
+            (ToastKind::CopyFailed, with_reason(&path, &reason))
+        }
     }
 }
 

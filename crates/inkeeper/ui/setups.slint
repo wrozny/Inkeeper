@@ -465,20 +465,49 @@ component Type inherits Pressable {
     }
 }
 
+global Memory {
+    // The scripts start the game with one gigabyte.
+    pure public function is-enough(gigabytes: string) -> bool {
+        Actions.megabytes(gigabytes) >= 1024
+    }
+    pure public function is-too-much(gigabytes: string) -> bool {
+        State.server-memory != "" && Actions.megabytes(gigabytes) > State.free-memory
+    }
+}
+
+// How much of it the game may take. Any number is allowed, because the user knows best what else runs there.
+component MemoryField inherits Labeled {
+    in-out property <string> text <=> field.text;
+    in property <bool> right;
+    label: @tr("Memory (GB)");
+    problem: root.right ? "" : @tr("At least 1");
+    field := Field {
+        label: @tr("Memory (GB)");
+        invalid: !root.right;
+    }
+}
+
+component MemoryWarning inherits Label {
+    text: @tr("This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended.", State.server-memory);
+    color: Theme.warning;
+    wrap: word-wrap;
+}
+
 component General inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
     property <length> half: (root.width - 12px) / 2;
-    property <int> memory: State.options.memory;
+    property <string> memory: State.options.memory;
+    property <bool> memory-right: root.memory == State.options.memory || Memory.is-enough(root.memory);
     property <int> difficulty: State.options.difficulty;
     property <bool> off: root.setup.state == SetupState.off;
     property <bool> players-right: root.is-between(players.text, 1, 100000);
     property <bool> distance-right: root.is-between(distance.text, 2, 32);
-    // What somebody has written into the file by hand is accepted as it is.
+    // What somebody has written into the files by hand is accepted as it is.
     property <bool> new-port: port.text != State.options.port;
     property <bool> port-right: !root.new-port || root.is-between(port.text, 1024, 65535);
     property <bool> port-taken: root.new-port && port.text == State.options-taken;
-    property <bool> can-save: root.port-right && !root.port-taken && root.players-right && root.distance-right && State.options-state == OptionsState.ready;
+    property <bool> can-save: root.memory-right && root.port-right && !root.port-taken && root.players-right && root.distance-right && State.options-state == OptionsState.ready;
     pure function is-between(text: string, least: int, most: int) -> bool {
         text.is-float() && text.to-float() == floor(text.to-float()) && text.to-float() >= least && text.to-float() <= most
     }
@@ -497,15 +526,10 @@ component General inherits VerticalLayout {
     HorizontalLayout {
         vertical-stretch: 0;
         spacing: 12px;
-        if State.options.memory >= 0: Labeled {
+        if State.options.memory != "": MemoryField {
             width: root.half;
-            label: @tr("Memory");
-            Select {
-                label: @tr("Memory");
-                options: State.options-memory;
-                current: root.memory;
-                chosen(i) => { root.memory = i; }
-            }
+            text <=> root.memory;
+            right: root.memory-right;
         }
         Labeled {
             width: root.half;
@@ -570,6 +594,7 @@ component General inherits VerticalLayout {
             checked: State.options.whitelist;
         }
     }
+    if Memory.is-too-much(root.memory): MemoryWarning { }
     Rectangle { vertical-stretch: 1; }
     Muted {
         text: State.options-problem != "" ? State.options-problem
@@ -836,7 +861,7 @@ component New inherits VerticalLayout {
     callback open-key();
     property <int> kind;
     property <int> game;
-    property <int> memory;
+    property <string> memory;
     property <ProjectRow> pack;
     property <bool> is-pack: root.kind == 1;
     property <bool> is-plain: root.kind > 1;
@@ -846,7 +871,7 @@ component New inherits VerticalLayout {
     ];
     property <string> suggestion: root.is-pack ? (root.pack.name != "" ? root.pack.name : "Minecraft")
         : root.kind == 0 ? "TerraFirmaGreg" : "Minecraft";
-    property <bool> complete: terms.checked && (!root.is-pack || root.pack.id != 0)
+    property <bool> complete: terms.checked && Memory.is-enough(root.memory) && (!root.is-pack || root.pack.id != 0)
         && (root.is-plain ? State.games.length > 0 : State.versions.length > 0);
     function choose(kind: int) {
         root.kind = kind;
@@ -930,17 +955,13 @@ component New inherits VerticalLayout {
                 placeholder: root.suggestion;
             }
         }
-        Labeled {
+        MemoryField {
             width: 170px;
-            label: @tr("Memory");
-            Select {
-                label: @tr("Memory");
-                options: State.memory-choices;
-                current: root.memory;
-                chosen(i) => { root.memory = i; }
-            }
+            text <=> root.memory;
+            right: Memory.is-enough(root.memory);
         }
     }
+    if Memory.is-too-much(root.memory): MemoryWarning { }
     HorizontalLayout {
         alignment: start;
         padding-left: -6px;

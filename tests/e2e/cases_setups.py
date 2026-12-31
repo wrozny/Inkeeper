@@ -163,6 +163,12 @@ def folder(env, name):
     return env.files / "minecraft" / name
 
 
+def memory_of(env):
+    """The memory that the server tells, in gigabytes."""
+    tool(env, "awk", """case "$1" in *MemTotal*) echo 10240 ;; *) exec /usr/bin/awk "$@" ;; esac""")
+    return "10"
+
+
 @case
 def setups_minecraft(env):
     """A plain Minecraft is set up in the chosen version with its own Java, can be started and stopped
@@ -264,6 +270,7 @@ def setups_options(env):
     nothing of it, but keeps the others."""
     jar = env.path / "my mod.jar"
     jar.write_text("one")
+    memory = memory_of(env)
     web, window = prepared(env, picks=str(jar))
     offer_greg(web)
     new_server(window)
@@ -297,12 +304,22 @@ def setups_options(env):
     assert json.loads((place / "inkeeper.json").read_text())["port"] == 25565
     window.type("Port", "25570")
     window.type("Text in the list of servers", "Zażółć")
-    window.choose("Memory", "2 GB")
+    much = "This server has {} GB of memory, and the system needs some of it as well. If Minecraft takes more than is left, it becomes very slow or is ended."
+    much = much.format(memory)
+    window.type("Memory (GB)", "0,5")
+    window.shows("At least 1")
+    window.wait(lambda: not window.all("Save and restart", "Button")[0].get("accessibleEnabled"))
+    # More than there is only gets a warning.
+    window.type("Memory (GB)", "5000")
+    window.shows(much)
+    window.wait(lambda: window.all("Save and restart", "Button")[0].get("accessibleEnabled"))
+    window.type("Memory (GB)", "2,5")
+    window.hides(much)
     window.choose("Difficulty", "Hard")
     window.click("Only players on the whitelist may join", "Checkbox")
     window.click("Save and restart")
     log = place / "logs" / "console.log"
-    window.wait(lambda: "-Xmx2048M" in log.read_text(), 20)
+    window.wait(lambda: "-Xmx2560M" in log.read_text(), 20)
     window.wait(lambda: state() == "Running", 20)
     settings = (place / "server.properties").read_text()
     for line in ("max-players=7", "motd=Za\\u017c\\u00f3\\u0142\\u0107", "difficulty=hard", "white-list=true",
@@ -313,7 +330,7 @@ def setups_options(env):
     assert "view-distance" not in settings
     window.click("Options")
     window.wait(lambda: window.value("Most players at once", "TextInput") == "7")
-    assert window.value("Memory", "Combobox") == "2 GB"
+    assert window.value("Memory (GB)", "TextInput") == "2.5"
     window.click("Back")
 
     window.click("Mods…")

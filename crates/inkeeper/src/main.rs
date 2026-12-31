@@ -1,6 +1,7 @@
 // Debug builds keep the console, so that messages and panics can be seen.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod drag_in;
 #[cfg(windows)]
 mod drag_out;
@@ -59,6 +60,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Says goodbye to the server before the program ends.
     with_shell(Shell::close);
     SHELL.take();
+    #[cfg(windows)]
+    drag_out::finish();
     Ok(())
 }
 
@@ -125,6 +128,9 @@ fn connect(app: &App) {
         Some((folder, _)) => folder.into(),
     });
     actions.on_is_folder_name(|name| name.ends_with('/'));
+    actions.on_copy_files(|id| with_shell(|s| s.copy_files(id as u32)));
+    actions.on_can_paste(|| with_shell(|s| s.can_paste()));
+    actions.on_paste_files(|id| with_shell(|s| s.paste_files(id as u32)));
     actions.on_paths_of(|id| with_shell(|s| s.paths_of(id as u32)).into());
     actions.on_stop_looking(|| with_shell(Shell::stop_looking));
     actions.on_install_tool(|password| with_shell(|s| s.install_tool(password.into())));
@@ -190,7 +196,8 @@ fn connect(app: &App) {
     actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));
     actions.on_find_games(|kind| with_shell(|s| s.find_games(kind as usize)));
     actions.on_search_projects(|text, folder| with_shell(|s| s.search_projects(&text, &folder)));
-    actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)));
+    actions.on_memory_for(|kind| with_shell(|s| s.memory_for(kind as usize)).into());
+    actions.on_megabytes(|text| shell::megabytes(&text).min(i32::MAX as u32) as i32);
     actions.on_create_setup(|draft| with_shell(|s| s.create_setup(draft)));
     actions.on_add_mod(|folder, project, version, name| {
         with_shell(|s| s.add_mod(&folder, project as u32, version, name.into()))

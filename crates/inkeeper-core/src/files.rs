@@ -158,6 +158,17 @@ impl Files {
         Ok((attributes.size.unwrap_or(0), attributes.mtime.unwrap_or(0)))
     }
 
+    /// Brings size and time of files that were listed before up to date. One that is gone stays as it was.
+    pub async fn refresh(&self, files: &mut [(Vec<u8>, Entry)]) {
+        let all = files.iter_mut().map(async |(path, entry)| {
+            if let Ok((size, modified)) = self.size_and_time(path).await {
+                entry.size = size;
+                entry.modified = Some(modified);
+            }
+        });
+        futures_util::future::join_all(all).await;
+    }
+
     /// Free bytes on the disk a folder is on, if the server tells.
     pub(crate) async fn room(&self, folder: &[u8]) -> Option<u64> {
         let disk = self.sftp.statvfs(folder).await.ok()?;

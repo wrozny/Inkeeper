@@ -40,8 +40,8 @@ const KINDS: [Option<Kind>; 7] = [
     Some(Kind::Forge),
     Some(Kind::NeoForge),
 ];
-/// In gigabytes.
-const MEMORY: [u32; 9] = [1, 2, 3, 4, 6, 8, 12, 16, 24];
+/// What the system of the server needs for itself, in megabytes.
+const FOR_SYSTEM: u32 = 700;
 
 /// How long an answer about newer versions is good for.
 const FRESH: Duration = Duration::from_secs(60 * 60);
@@ -74,8 +74,7 @@ pub struct Setups {
     mods: Vec<Mod>,
     mods_of: String,
     wanted: String,
-    /// The sizes that the options offer, in megabytes.
-    sizes: Vec<u32>,
+
     /// Tell the answer to the last question from those to earlier ones.
     games: u32,
     search: u32,
@@ -87,6 +86,20 @@ pub struct Setups {
 
 fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+/// Memory as the user types it, in gigabytes.
+fn gigabytes(megabytes: u32) -> String {
+    let shown = format!("{:.3}", f64::from(megabytes) / 1024.);
+    shown.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The other way round, 0 when it is no number. Many type a comma.
+pub fn megabytes(gigabytes: &str) -> u32 {
+    let number = gigabytes.trim().replace(',', ".").parse::<f64>();
+    let number = number.ok().filter(|number| number.is_finite());
+    // Too much for the number just stays the most it can be.
+    number.map_or(0, |number| (number * 1024.).round() as u32)
 }
 
 pub(super) fn reason(failure: minecraft::Failure) -> String {
@@ -259,9 +272,7 @@ impl Shell {
         let host = address.map_or("", |host| host.as_str());
         let sites = setups.sites.sites.iter();
         rows.extend(sites.map(|site| self.site_row(site, host)));
-        let choices = self.memory_choices();
-        let choices = choices.iter().map(|size| format!("{size} GB").into());
-        let choices: Vec<SharedString> = choices.collect();
+        let memory = setups.host.memory;
         self.state(|state| {
             use slint::Model;
             // In place where that is possible: a new list would take away the button that has the focus.
@@ -275,36 +286,27 @@ impl Shell {
             } else {
                 state.set_setups(list(rows));
             }
-            if !state
-                .get_memory_choices()
-                .iter()
-                .eq(choices.iter().cloned())
-            {
-                state.set_memory_choices(list(choices));
-            }
+            state.set_server_memory(match memory {
+                0 => SharedString::default(),
+                memory => gigabytes((memory + 256) / 512 * 512).into(),
+            });
+            state.set_free_memory(memory.saturating_sub(FOR_SYSTEM) as i32);
             state.set_setups_busy(setups.looking && setups.host.processor.is_empty());
         });
     }
 
-    /// The system needs some memory for itself.
-    fn memory_choices(&self) -> Vec<u32> {
-        let most = match self.setups.host.memory {
-            0 => u32::MAX,
-            memory => memory.saturating_sub(700) / 1024,
-        };
-        let fits = |size: &u32| *size <= most.max(1);
-        MEMORY.into_iter().filter(fits).collect()
-    }
-
-    pub fn memory_for(&mut self, kind: usize) -> i32 {
+    /// What suits a kind, as far as the server has it. The user may take any other.
+    pub fn memory_for(&mut self, kind: usize) -> String {
         let wanted = match KINDS.get(kind).copied().flatten() {
             None => 8,
             Some(Kind::Vanilla | Kind::Paper) => 3,
             Some(_) => 6,
         };
-        let choices = self.memory_choices();
-        let place = choices.iter().rposition(|size| *size <= wanted);
-        place.unwrap_or(0) as i32
+        let most = match self.setups.host.memory {
+            0 => u32::MAX,
+            memory => memory.saturating_sub(FOR_SYSTEM) / 1024,
+        };
+        wanted.min(most).max(1).to_string()
     }
 
     pub(super) fn setup(&self, folder: &str) -> Option<&Minecraft> {
@@ -403,24 +405,8 @@ impl Shell {
     }
 
     fn show_options(&mut self, found: &Options) {
-        let mut sizes: Vec<u32> = self
-            .memory_choices()
-            .iter()
-            .map(|size| size * 1024)
-            .collect();
-        if let Some(memory) = found.memory
-            && !sizes.contains(&memory)
-        {
-            sizes.push(memory);
-            sizes.sort_unstable();
-        }
-        let shown = |size: &u32| match size % 1024 {
-            0 => format!("{} GB", size / 1024).into(),
-            _ => format!("{size} MB").into(),
-        };
-        let place = sizes.iter().position(|size| Some(*size) == found.memory);
         let row = SetupOptions {
-            memory: place.map_or(-1, |place| place as i32),
+            memory: found.memory.map(gigabytes).unwrap_or_default().into(),
             port: found.port.to_string().into(),
             players: found.players.to_string().into(),
             message: (&found.message).into(),
@@ -429,11 +415,9 @@ impl Shell {
             whitelist: found.whitelist,
         };
         self.state(|state| {
-            state.set_options_memory(list(sizes.iter().map(shown).collect()));
             state.set_options(row);
             state.set_options_state(OptionsState::Ready);
         });
-        self.setups.sizes = sizes;
     }
 
     /// Saves them, and starts the server again if it should follow them at once.
@@ -447,7 +431,7 @@ impl Shell {
             return;
         };
         let new = Options {
-            memory: self.setups.sizes.get(row.memory as usize).copied(),
+            memory: Some(megabytes(&row.memory)).filter(|memory| *memory > 0),
             port,
             players,
             message: (&row.message).into(),
@@ -750,12 +734,10 @@ impl Shell {
                 file: self.version(draft.version).and_then(|id| id.parse().ok()),
             },
         };
-        let choices = self.memory_choices();
-        let memory = choices.get(draft.memory as usize).copied().unwrap_or(4);
         self.start(Job::SetUp {
             order: Order {
                 name: draft.name.into(),
-                memory: memory * 1024,
+                memory: megabytes(&draft.memory),
                 from,
             },
             key: secrets::load(secrets::CURSEFORGE),
@@ -824,5 +806,28 @@ impl Shell {
         }
         self.state(|state| state.set_key_problem(WebProblem::None));
         self.show_key();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gigabytes, megabytes};
+
+    #[test]
+    fn memory_as_it_is_typed() {
+        for (typed, size) in [("20", 20480), (" 6,5 ", 6656), ("0.5", 512)] {
+            assert_eq!(megabytes(typed), size, "{typed}");
+        }
+        for wrong in ["", "much", "-3", "nan", "inf"] {
+            assert_eq!(megabytes(wrong), 0, "{wrong}");
+        }
+        // Whatever somebody has written into the script stays the same.
+        for size in [1, 512, 6500, 10240, 24_000_001] {
+            assert_eq!(megabytes(&gigabytes(size)), size);
+        }
+        assert_eq!(
+            (gigabytes(10240), gigabytes(6656)),
+            ("10".into(), "6.5".into())
+        );
     }
 }

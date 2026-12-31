@@ -1,7 +1,7 @@
 //! Connecting to a real SSH server on this computer. Needs `ssh-keygen`, which is part of Windows.
 
 use inkeeper_core::{
-    arrange::{self, Failure as NotMoved},
+    arrange::{self, Failure as NotMoved, NotCopied},
     connection::{Connection, Failure, connect},
     edit::{self, NotSaved, Rights},
     extract::{self, Place, extract, look},
@@ -691,6 +691,26 @@ async fn arrange_files(world: &World, connection: &Connection) {
     assert_eq!(shift("żółw.txt", "a").await, Err(NotMoved::Taken));
     assert_eq!(shift("a", "b").await, Ok(path("b/a")));
     assert!(home.join("b/a/inner").is_dir() && !home.join("a").exists());
+    // Copies stand beside what is there, each with a number of its own.
+    let copy = async |names: &[&str], folder: &str| {
+        let paths: Vec<_> = names.iter().map(|name| path(name)).collect();
+        arrange::copy_into(connection, &paths, &path(folder)).await
+    };
+    let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
+    assert_eq!(copy(&["żółw.txt"], "").await, Ok(path("żółw (2).txt")));
+    assert_eq!(
+        copy(&["b/a", "żółw.txt"], "b").await,
+        Ok(path("b/żółw.txt"))
+    );
+    assert_eq!(read("b/a (2)/żółw.txt"), "one");
+    assert_eq!(
+        (read("żółw.txt"), read("b/żółw.txt")),
+        ("other".into(), "other".into())
+    );
+    assert_eq!(copy(&["b"], "b/a").await, Err(NotCopied::Inside(path("b"))));
+    let lost = copy(&["żółw.txt", "gone"], "b").await;
+    assert_eq!(lost, Err(NotCopied::Missing(path("gone"))));
+    assert_eq!(std::fs::read_dir(home.join("b")).unwrap().count(), 4);
     let own = arrange::rename(&files, b"/home/ubuntu", b"other").await;
     assert_eq!(own, Err(NotMoved::Protected));
 }
