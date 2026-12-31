@@ -74,6 +74,10 @@ pub enum Job {
         version: Option<String>,
         key: Option<String>,
     },
+    /// A copy of the whole server.
+    BackUp {
+        of: Box<Minecraft>,
+    },
     /// The name is that of the project.
     AddMod {
         to: Box<Minecraft>,
@@ -102,6 +106,7 @@ pub enum Outcome {
     Installed(Result<(), tools::Failure>),
     SetUp(Result<Minecraft, minecraft::Failure>),
     Updated(Result<Updated, minecraft::Failure>),
+    BackedUp(Result<(), minecraft::Failure>),
     ModAdded(Result<Vec<String>, minecraft::Failure>),
 }
 
@@ -117,6 +122,7 @@ impl Job {
             Self::Install { .. } => WorkKind::Install,
             Self::SetUp { .. } => WorkKind::SetUp,
             Self::Update { .. } => WorkKind::Update,
+            Self::BackUp { .. } => WorkKind::BackUp,
             Self::AddMod { .. } => WorkKind::AddMod,
         }
     }
@@ -131,7 +137,9 @@ impl Job {
             Self::Pack { folder, name, .. } => join(folder, name),
             Self::Install { tool, .. } => tool.clone().into_bytes(),
             Self::SetUp { order, .. } => order.name.clone().into_bytes(),
-            Self::Update { to, .. } => to.about.name.clone().into_bytes(),
+            Self::Update { to: server, .. } | Self::BackUp { of: server } => {
+                server.about.name.clone().into_bytes()
+            }
             Self::AddMod { name, .. } => name.clone().into_bytes(),
             Self::Upload { from, .. } => from.display().to_string().into_bytes(),
         }
@@ -146,6 +154,7 @@ impl Job {
             Self::Install { .. }
             | Self::SetUp { .. }
             | Self::Update { .. }
+            | Self::BackUp { .. }
             | Self::AddMod { .. } => self.path(),
             job => inkeeper_core::files::split(&job.path()).1.to_vec(),
         }
@@ -227,6 +236,7 @@ impl Work {
                     | Job::Install { .. }
                     | Job::SetUp { .. }
                     | Job::Update { .. }
+                    | Job::BackUp { .. }
                     | Job::AddMod { .. }
             )
         };
@@ -297,9 +307,9 @@ impl Work {
         self.queue.is_empty()
     }
 
-    /// Whether the Minecraft in this folder is being updated, or will be.
-    pub fn updates(&self, folder: &str) -> bool {
-        let is_it = |job: &Job| matches!(job, Job::Update { to, .. } if to.folder == folder);
+    /// Whether the Minecraft in this folder is being updated or copied, or will be.
+    pub fn is_about(&self, folder: &str) -> bool {
+        let is_it = |job: &Job| matches!(job, Job::Update { to: one, .. } | Job::BackUp { of: one } if one.folder == folder);
         self.queue.iter().any(is_it)
     }
 

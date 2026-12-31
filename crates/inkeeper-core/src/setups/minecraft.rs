@@ -128,6 +128,9 @@ pub struct About {
     /// Which of them a file belongs to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<String, u32>,
+    /// How many copies of it are kept, 0 for all of them.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub copies: u32,
     /// What only a newer Inkeeper knows is kept.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
@@ -168,11 +171,13 @@ pub struct Host {
     /// Ports that were opened from here.
     pub opened: Vec<u16>,
     pub servers: Vec<Minecraft>,
+    /// How many copies there are whose server is gone.
+    pub left_copies: u32,
 }
 
 pub async fn look(connection: &Connection) -> Result<Host, Failure> {
     let line = command::script(
-        &[script::RUNNING, machine::UNIT, script::LOOK].concat(),
+        &[script::RUNNING, script::COPIES, machine::UNIT, script::LOOK].concat(),
         &[],
     );
     let output = command::run(connection, &line, None, command::LIMIT).await?;
@@ -198,6 +203,7 @@ fn read_host(text: &str) -> Host {
             "boots" => host.boots.push(rest.to_owned()),
             "opened" => host.opened.extend(rest.parse::<u16>().ok()),
             "server" => host.servers.extend(read_server(rest)),
+            "left-copies" => host.left_copies = rest.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -327,6 +333,7 @@ impl Site<'_> {
             extract::PYTHON,
             script::UPDATE,
             script::RUNNING,
+            script::COPIES,
             script::SETUP,
         ];
         let line = command::script(&program.concat(), &all);
@@ -357,7 +364,7 @@ impl Site<'_> {
     }
 }
 
-fn written(about: &About) -> Result<String, Failure> {
+pub(super) fn written(about: &About) -> Result<String, Failure> {
     serde_json::to_string(about).map_err(|error| Failure::Other(error.to_string()))
 }
 
@@ -562,6 +569,7 @@ async fn make(site: &Site<'_>, host: &Host, order: &Order) -> Result<Minecraft, 
         file: pack.file,
         mods: pack.mods,
         names: pack.names,
+        copies: 0,
         other: BTreeMap::new(),
     };
     site.describe(&about, order.memory, &starts).await?;

@@ -174,7 +174,7 @@ impl Shell {
     }
 
     /// Tells what went wrong and keeps the job for another attempt. Several of a kind share a message.
-    fn show_failed(&mut self, row: ToastRow, job: Job) {
+    pub(super) fn show_failed(&mut self, row: ToastRow, job: Job) {
         let others = self.toasts.shows(row.kind);
         self.work.keep_failed(row.kind, job, others);
         self.toasts.pile(row);
@@ -211,7 +211,7 @@ impl Shell {
     pub(super) fn pause_work(&mut self) {
         if let Some(job) = self.work.pause() {
             let kind = match job {
-                Job::Copy { .. } => ToastKind::CopyStopped,
+                Job::Copy { .. } | Job::BackUp { .. } => ToastKind::CopyStopped,
                 Job::Pack { .. } => ToastKind::PackStopped,
                 Job::Install { .. } => ToastKind::InstallStopped,
                 Job::SetUp { .. } | Job::AddMod { .. } => ToastKind::SetupStopped,
@@ -261,6 +261,10 @@ impl Shell {
             }
             Outcome::Installed(result) => {
                 self.installed(result, job);
+                return self.next_job();
+            }
+            Outcome::BackedUp(result) => {
+                self.backed_up(result, job);
                 return self.next_job();
             }
             Outcome::SetUp(Err(NotSetUp::ToolMissing(tool)))
@@ -338,7 +342,7 @@ impl Shell {
             Outcome::SetUp(Err(failure))
             | Outcome::Updated(Err(failure))
             | Outcome::ModAdded(Err(failure)) => Some(not_set_up(failure, path)),
-            Outcome::Installed(_) => unreachable!("done above"),
+            Outcome::Installed(_) | Outcome::BackedUp(_) => unreachable!("done above"),
         };
         if let Some((kind, detail)) = message {
             let row = ToastRow {

@@ -15,7 +15,7 @@ use inkeeper_core::{
     pack::{download_zip, pack, upload_packed},
     remove::{self, remove},
     servers::Server,
-    setups::{minecraft, update},
+    setups::{backups, minecraft, update},
     terminal::{self, Input, Size},
     tools,
     transfer::{self, Links, Progress, download},
@@ -329,6 +329,9 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
             );
             return Outcome::Updated(updated.await);
         }
+        Job::BackUp { of } => {
+            return Outcome::BackedUp(backups::make(connection, &of, progress).await);
+        }
         Job::AddMod {
             to,
             project,
@@ -380,6 +383,7 @@ async fn work(connection: &Connection, job: Job, to: PathBuf, progress: &Progres
         | Job::Install { .. }
         | Job::SetUp { .. }
         | Job::Update { .. }
+        | Job::BackUp { .. }
         | Job::AddMod { .. } => {
             unreachable!("done above")
         }
@@ -440,6 +444,7 @@ pub fn is_gone(outcome: &Outcome) -> bool {
             | Outcome::Installed(Err(tools::Failure::Gone(_)))
             | Outcome::SetUp(Err(minecraft::Failure::Gone(_)))
             | Outcome::Updated(Err(minecraft::Failure::Gone(_)))
+            | Outcome::BackedUp(Err(minecraft::Failure::Gone(_)))
             | Outcome::ModAdded(Err(minecraft::Failure::Gone(_)))
     )
 }

@@ -13,7 +13,7 @@ component Toast inherits Rectangle {
     property <ToastKind> kind: root.toast.kind;
     property <bool> failed: root.kind == ToastKind.settings-not-saved || root.kind == ToastKind.servers-not-saved
         || root.not-downloaded || root.not-uploaded || root.not-copied || root.not-removed || root.not-unpacked || root.not-packed
-        || root.kind == ToastKind.install-stopped || root.not-set-up;
+        || root.kind == ToastKind.install-stopped || root.not-set-up || root.kind == ToastKind.backup-failed;
     property <bool> not-set-up: root.kind == ToastKind.setup-failed || root.kind == ToastKind.setup-offline
         || root.kind == ToastKind.setup-key || root.kind == ToastKind.setup-processor || root.kind == ToastKind.setup-no-version
         || root.kind == ToastKind.setup-blocked || root.kind == ToastKind.setup-full || root.kind == ToastKind.setup-stopped
@@ -60,6 +60,10 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.mods-added ? @tr("Mods added")
         : root.kind == ToastKind.mod-there ? @tr("Nothing to add")
         : root.kind == ToastKind.switch-failed ? @tr("That did not work")
+        : root.kind == ToastKind.backup-made ? @tr("Copy made")
+        : root.kind == ToastKind.backup-failed ? @tr("No copy made")
+        : root.kind == ToastKind.restored ? @tr("Copy restored")
+        : root.kind == ToastKind.restore-failed ? @tr("Copy not restored")
         : root.not-changed ? @tr("Nothing was changed")
         : root.not-opened ? @tr("Not opened")
         : root.kind == ToastKind.disk-full ? @tr("The disk is full")
@@ -116,6 +120,8 @@ component Toast inherits Rectangle {
         : root.kind == ToastKind.setup-updated ? @tr("The version before is kept in {}", toast.detail)
         : root.kind == ToastKind.update-kept
             ? @tr("The new version has changed these files as well. What it has brought is in the folder new-from-pack.\n{}", toast.detail)
+        : root.kind == ToastKind.backup-made ? @tr("It is in the options of {} under Copies.", toast.detail)
+        : root.kind == ToastKind.restored ? @tr("{} is as it was then. The state before is a copy now.", toast.detail)
         : root.kind == ToastKind.mods-added ? @tr("They work after the next start of the server.\n{}", toast.detail)
         : root.kind == ToastKind.mod-there ? @tr("{} and everything it needs is there already.", toast.detail)
         : root.kind == ToastKind.name-taken ? @tr("{} is there already. Nothing is ever replaced.", toast.detail)

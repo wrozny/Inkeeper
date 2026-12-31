@@ -1,0 +1,201 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Field, IconButton, Label, Muted, TextButton } from "controls.slint";
+import { Actions, BackupRow, SetupRow, SetupState, State, WorkKind } from "state.slint";
+
+component BackupLine inherits Rectangle {
+    in property <BackupRow> backup;
+    in property <bool> can-restore;
+    in property <bool> restores;
+    callback restore();
+    callback delete();
+    height: 50px;
+    accessible-role: list-item;
+    accessible-label: root.backup.when;
+    accessible-description: line.text;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 4px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label {
+                text: root.restores ? root.backup.when : @tr("{0}, {1}", root.backup.name, root.backup.when);
+                overflow: elide;
+                accessible-role: none;
+            }
+            line := Muted {
+                text: @tr("{0} · {1}", root.backup.version, root.backup.size);
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        if root.restores: VerticalLayout {
+            alignment: center;
+            TextButton {
+                height: 28px;
+                label: @tr("Restore…");
+                accessible-description: root.backup.when;
+                enabled: root.can-restore;
+                clicked => { root.restore(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Delete copy…");
+                accessible-description: root.backup.when;
+                icon: @image-url("icons/trash.svg");
+                clicked => { root.delete(); }
+            }
+        }
+    }
+}
+
+// The copies of a server, or without one those whose server is gone. They can only be deleted.
+export component Backups inherits VerticalLayout {
+    in property <SetupRow> setup;
+    callback back();
+    property <bool> gone: root.setup.folder == "";
+    property <bool> copying: State.work.kind == WorkKind.back-up && State.work.name == root.setup.name;
+    property <bool> busy: root.setup.state == SetupState.busy;
+    // The one the question is about.
+    property <BackupRow> asked;
+    property <bool> deletes;
+    property <bool> asks: root.asked.folder != "";
+    property <float> typed: most.text.to-float();
+    // Without a number all are kept, -1 is for what makes no sense.
+    property <int> wanted: most.text == "" ? 0
+        : most.text.is-float() && root.typed == floor(root.typed) && root.typed >= 1 && root.typed <= 1000 ? floor(root.typed) : -1;
+    property <bool> wanted-right: root.wanted >= 0;
+    property <bool> changed-most: root.wanted != root.setup.copies;
+    property <int> too-many: root.changed-most && root.wanted > 0 ? max(0, State.backups.length - root.wanted) : 0;
+    spacing: 12px;
+    init => { Actions.look-at-backups(root.setup.folder); }
+
+    HorizontalLayout {
+        spacing: 8px;
+        height: 32px;
+        Label {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: State.backups.length > 0 ? @tr("{0} in total", State.backups-size) : "";
+            overflow: elide;
+        }
+        if !root.gone && root.copying: Muted {
+            vertical-alignment: center;
+            text: State.work.percent > 0 ? @tr("Copying… {}%", State.work.percent) : @tr("Copying…");
+        }
+        if !root.gone && root.copying: TextButton {
+            label: @tr("Cancel");
+            clicked => { Actions.cancel-work(); }
+        }
+        if !root.gone && !root.copying: TextButton {
+            label: @tr("Make a copy now");
+            icon: @image-url("icons/plus.svg");
+            main: true;
+            // While it starts, the game does not listen yet.
+            enabled: !root.busy && root.setup.state != SetupState.starting;
+            clicked => { Actions.back-up(root.setup.folder); }
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 60px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.field;
+        clip: true;
+        if State.backups.length == 0: Muted {
+            width: parent.width - 32px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            text: State.backups-busy ? @tr("Loading…")
+                : root.gone ? @tr("There are no copies any more")
+                : @tr("There are no copies yet. Each change of the version leaves one behind.");
+        }
+        ListView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            for backup in State.backups: BackupLine {
+                backup: backup;
+                restores: !root.gone;
+                can-restore: !root.busy;
+                restore => {
+                    root.deletes = false;
+                    root.asked = backup;
+                }
+                delete => {
+                    root.deletes = true;
+                    root.asked = backup;
+                }
+            }
+        }
+    }
+    if State.backups-problem != "": Label {
+        text: State.backups-problem;
+        color: Theme.error;
+        wrap: word-wrap;
+    }
+    if root.asks: Label {
+        text: root.deletes ? @tr("The copy from {} is deleted for good. There is no recycle bin to get it back from.", root.asked.when)
+            : root.setup.state == SetupState.off ? @tr("The copy from {} takes the place of the server, world included. How it is now becomes a copy.", root.asked.when)
+            : @tr("The server stops, and all players are disconnected. The copy from {} takes its place, world included, and starts again. How it is now becomes a copy.", root.asked.when);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        visible: !root.gone && !root.asks;
+        height: self.visible ? 32px : 0px;
+        spacing: 8px;
+        Label {
+            vertical-alignment: center;
+            text: @tr("Copies to keep");
+            accessible-role: none;
+        }
+        most := Field {
+            width: 70px;
+            label: @tr("Copies to keep");
+            placeholder: @tr("all");
+            text: root.setup.copies == 0 ? "" : root.setup.copies;
+            invalid: !root.wanted-right;
+        }
+        if root.changed-most: TextButton {
+            label: root.too-many > 0 ? @tr("Save and delete the oldest: {}", root.too-many) : @tr("Save");
+            danger: root.too-many > 0;
+            enabled: root.wanted-right && !root.busy;
+            clicked => { Actions.keep-backups(root.setup.folder, root.wanted); }
+        }
+        Rectangle { }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        if !root.asks: TextButton {
+            label: @tr("Back");
+            clicked => { root.back(); }
+        }
+        if root.asks: TextButton {
+            label: @tr("Cancel");
+            clicked => { root.asked = { }; }
+        }
+        if root.asks: TextButton {
+            label: root.deletes ? @tr("Delete for good") : @tr("Restore copy");
+            main: true;
+            danger: root.deletes;
+            enabled: root.deletes || !root.busy;
+            clicked => {
+                if root.deletes {
+                    Actions.delete-backup(root.asked.folder);
+                } else {
+                    Actions.restore-backup(root.asked.folder);
+                }
+                root.asked = { };
+            }
+        }
+    }
+}

@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import shutil
 import socket
 import tarfile
 import threading
@@ -30,6 +31,7 @@ echo "[Server thread/INFO]: Done (1.2s)! For help, type help"
 while IFS= read -r line; do
   echo "command $line"
   [ "$line" = stop ] && exit 0
+  [ "$line" = "save-all flush" ] && echo "Saved the game"
 done
 """
 
@@ -705,6 +707,110 @@ def setups_update_cancelled(env):
     window.click("Cancel")
     window.wait(lambda: [path.name for path in place.parent.iterdir()] == ["TerraFirmaGreg"], 20)
     assert before == {path: path.read_bytes() for path in place.rglob("*") if path.is_file()}
+
+
+@case
+def setups_backups(env):
+    """A copy of a running server is made without stopping it, and can take its place, which becomes a copy
+    itself. The port stays. No more copies are kept than the user wants, and those of a server that is gone
+    can still be deleted."""
+    web, window = prepared(env)
+    new_server(window, "Vanilla (without mods)")
+    window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
+    window.type("Name", "World")
+    window.click("Set up")
+    window.wait(lambda: window.all("World", "ListItem"), 60)
+    place, backups = folder(env, "World"), env.files / "minecraft" / "backups"
+    (place / "world").mkdir()
+    (place / "world" / "level.dat").write_text("first")
+    state = lambda: window.all("World", "ListItem")[0]["accessibleDescription"]
+    log = lambda: (place / "logs" / "console.log").read_text()
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.shows("There are no copies yet. Each change of the version leaves one behind.")
+    window.click("Make a copy now")
+    window.shows("Copy made")
+    window.wait(lambda: "command save-on" in log())
+    assert log().index("command save-off") < log().index("command save-all flush") < log().index("command save-on")
+    [copy] = backups.iterdir()
+    assert (copy / "world" / "level.dat").read_text() == "first"
+    assert not (copy / ".server.pid").exists() and not (copy / ".console").exists()
+
+    # One that is cancelled leaves nothing behind, and the world is saved again.
+    copies = tool(env, "cp", "exec sleep 60")
+    window.click("Make a copy now")
+    window.wait(lambda: log().count("command save-all flush") == 2)
+    window.wait(lambda: list(place.parent.glob(".inkeeper-*")))
+    window.click("Cancel")
+    window.wait(lambda: log().count("command save-on") == 2)
+    window.wait(lambda: not list(place.parent.glob(".inkeeper-*")))
+    assert list(backups.iterdir()) == [copy]
+    copies.unlink()
+
+    # Meanwhile the world and the port have changed.
+    (place / "world" / "level.dat").write_text("second")
+    for name, old, new in (("inkeeper.json", '"port":25565', '"port":25600'), ("server.properties", "port=25565", "port=25600")):
+        (place / name).write_text((place / name).read_text().replace(old, new))
+    window.click("Back")
+    # The window looks again every few seconds.
+    window.wait(lambda: window.value("Address for players").endswith(":25600"))
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.click("Restore…")
+    window.click("Restore copy")
+    window.shows("Copy restored")
+    assert (place / "world" / "level.dat").read_text() == "first"
+    assert json.loads((place / "inkeeper.json").read_text())["port"] == 25600
+    assert "server-port=25600" in (place / "server.properties").read_text()
+    [other] = backups.iterdir()
+    assert (other / "world" / "level.dat").read_text() == "second"
+    assert not (place / ".inkeeper-copied").exists()
+    window.click("Back")
+    window.wait(lambda: state() == "Running", 20)
+
+    # Copies of earlier days. Of another server with a similar name nothing goes.
+    for name in ("World-2026-01-02", "World-2026-01-01-10", "World-2026-01-01-9", "World-2-2026-01-01"):
+        shutil.copytree(other, backups / name)
+        (backups / name / ".inkeeper-copied").unlink()
+    window.click("Options")
+    window.click("Copies", "Tab")
+    window.shows("2026-01-02", "ListItem")
+    lines = [line for line in window.find(matchElementId="BackupLine::line")]
+    assert len(lines) == 4, len(lines)
+    window.type("Copies to keep", "0")
+    window.wait(lambda: not window.all("Save", "Button")[0].get("accessibleEnabled"))
+    window.type("Copies to keep", "3")
+    window.click("Save and delete the oldest: 1")
+    window.wait(lambda: not (backups / "World-2026-01-01-9").exists())
+    window.wait(lambda: json.loads((place / "inkeeper.json").read_text()).get("copies") == 3)
+    window.click("Make a copy now")
+    window.wait(lambda: not (backups / "World-2026-01-01-10").exists(), 30)
+    assert (backups / "World-2026-01-02").exists() and (backups / "World-2-2026-01-01").exists()
+    window.wait(lambda: len(window.find(matchElementId="BackupLine::line")) == 3)
+    window.wait(lambda: not window.all("Cancel"))
+    newest = window.all("Delete copy…", "Button")[0]
+    window.tool("click_element", elementHandle=newest["handle"])
+    window.click("Delete for good")
+    window.wait(lambda: len(list(backups.iterdir())) == 3)
+
+    window.click("Danger zone", "Tab")
+    window.click("Delete service…")
+    window.click("Delete for good")
+    window.shows("Nothing is set up here yet")
+    assert len(list(backups.iterdir())) == 3
+    window.click("Copies of deleted servers…")
+    window.shows("Copies of deleted servers", "Groupbox")
+    window.wait(lambda: len(window.find(matchElementId="BackupLine::line")) == 3)
+    assert not window.all("Restore…")
+    for left in (2, 1, 0):
+        window.wait(lambda: window.all("Delete copy…", "Button"))
+        window.tool("click_element", elementHandle=window.all("Delete copy…", "Button")[0]["handle"])
+        window.click("Delete for good")
+        window.wait(lambda: len(list(backups.iterdir())) == left)
+    window.shows("There are no copies any more")
 
 
 # Plays sudo with the password "sesame". The folder /etc of the scenario takes the place of the real one.

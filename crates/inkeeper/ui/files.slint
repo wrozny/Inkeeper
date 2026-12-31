@@ -206,6 +206,7 @@ export global WorkText {
             : kind == WorkKind.install ? @tr("Installing {}", name)
             : kind == WorkKind.set-up ? @tr("Setting up {}", name)
             : kind == WorkKind.update ? @tr("Updating {}", name)
+            : kind == WorkKind.back-up ? @tr("Making a copy of {}", name)
             : kind == WorkKind.add-mod ? @tr("Adding {}", name)
             : @tr("Downloading {}", name)
     }

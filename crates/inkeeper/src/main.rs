@@ -192,6 +192,11 @@ fn connect(app: &App) {
     actions.on_find_versions(|project, folder| {
         with_shell(|s| s.find_versions(project as u32, &folder))
     });
+    actions.on_look_at_backups(|folder| with_shell(|s| s.look_at_backups(&folder)));
+    actions.on_back_up(|folder| with_shell(|s| s.back_up(&folder)));
+    actions.on_restore_backup(|backup| with_shell(|s| s.restore_backup(&backup)));
+    actions.on_delete_backup(|backup| with_shell(|s| s.delete_backup(&backup)));
+    actions.on_keep_backups(|folder, most| with_shell(|s| s.keep_backups(&folder, most as u32)));
     actions.on_look_at_mods(|folder| with_shell(|s| s.look_at_mods(&folder)));
     actions.on_find_mods(|text| with_shell(|s| s.find_mods(&text)));
     actions.on_switch_mod(|folder, file, on| with_shell(|s| s.switch_mod(&folder, &file, on)));

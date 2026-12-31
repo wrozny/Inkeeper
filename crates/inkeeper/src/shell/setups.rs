@@ -84,7 +84,7 @@ pub struct Setups {
     versions: Vec<Version>,
 }
 
-fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+pub(super) fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
@@ -221,6 +221,7 @@ impl Shell {
         };
         self.state(|state| state.set_setups_problem("".into()));
         self.forget_task();
+        self.look_at_backups("");
         self.show_setups();
     }
 
@@ -252,7 +253,8 @@ impl Shell {
                     .unwrap_or_default()
                     .into(),
                 pack: (&about.pack).into(),
-                state: if setups.switching.contains(&one.folder) || self.work.updates(&one.folder) {
+                state: if setups.switching.contains(&one.folder) || self.work.is_about(&one.folder)
+                {
                     SetupState::Busy
                 } else {
                     match one.state {
@@ -263,6 +265,7 @@ impl Shell {
                 },
                 takes_mods: takes_mods(about.kind),
                 has_versions: update::has_versions(about),
+                copies: about.copies as i32,
                 ..Default::default()
             };
             self.add_machine(&mut row);
@@ -275,6 +278,7 @@ impl Shell {
         let memory = setups.host.memory;
         self.state(|state| {
             use slint::Model;
+            state.set_left_backups(setups.host.left_copies as i32);
             // In place where that is possible: a new list would take away the button that has the focus.
             let old = state.get_setups();
             if old.row_count() == rows.len() && !rows.is_empty() {
@@ -365,7 +369,7 @@ impl Shell {
     pub fn update_setup(&mut self, folder: &str, version: i32) {
         let version = self.version(version);
         if let Some(to) = self.setup(folder).cloned()
-            && !self.work.updates(folder)
+            && !self.work.is_about(folder)
         {
             self.start(Job::Update {
                 to: to.into(),

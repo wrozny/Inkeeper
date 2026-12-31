@@ -1,6 +1,6 @@
 //! What runs on the server while a Minecraft is set up, and the scripts that stay there.
 
-/// Comes after `extract::PYTHON`, `UPDATE` and `RUNNING`. The first argument is the step. The input begins with
+/// Comes after `extract::PYTHON`, `UPDATE`, `RUNNING` and `COPIES`. The first argument is the step. The input begins with
 /// the API key and with what `inkeeper.json` has to say, both may be an empty line. Then come the files
 /// to fetch: a flag, the sum, the name and the address of each, separated by tabs, up to a line with a
 /// dot. Then it stays open: when it ends, the user has cancelled or the connection is lost, and
@@ -163,18 +163,53 @@ main() {
   # The new folder takes the place of the old one, which stays as a copy.
   swap)
     (cd "$1" && running) && fail "it was started again meanwhile"
-    mkdir -p "$base/backups" || exit 1
-    name=${1##*/}-$(date +%Y-%m-%d) number=1
-    place=$base/backups/$name
-    while [ -e "$place" ]; do
-      number=$((number + 1))
-      place=$base/backups/$name-$number
-    done
+    place_for_copy "${1##*/}"
     # Between these two there is no server, so nothing may stop them.
     trap '' TERM
     mv -- "$1" "$place" || exit 1
     mv -- "$draft" "$1" || { mv -- "$place" "$1"; exit 1; }
+    note_time "$place"
+    thin_out "${1##*/}" "$2"
     echo "backup $place" ;;
+  # A copy of a server that may go on running.
+  backup)
+    cd "$1" || exit 1
+    if running; then
+      grep -q 'Done (' logs/console.log 2>/dev/null || fail "It is still starting."
+      # The game brings its files up to date and leaves them alone until the end.
+      # Without one that reads, writing to its console would wait forever.
+      trap 'if running; then echo save-on > .console; fi' EXIT
+      trap 'exit 1' TERM
+      before=$(wc -l < logs/console.log) tries=0
+      echo save-off > .console
+      echo "save-all flush" > .console
+      until sed "1,${before}d" logs/console.log | grep -Eq 'Saved the (game|world)'; do
+        tries=$((tries + 1))
+        [ $tries -le 120 ] && running || break
+        sleep 1
+      done
+    fi
+    size=$(du -sk . | cut -f1)
+    room=$(df -Pk "$base" | awk 'NR == 2 { print $4 }')
+    [ "${room:-0}" -gt $((size + 262144)) ] || fail "No space left on device"
+    echo "of $((size * 1024))"
+    while sleep 1; do
+      now=$(du -sk "$draft" 2>/dev/null | cut -f1)
+      echo "at $((${now:-0} * 1024))"
+    done &
+    ticks=$!
+    status=0
+    for one in * .[!.]* ..?*; do
+      case $one in .console | .server.pid) continue ;; esac
+      [ -e "$one" ] || [ -L "$one" ] || continue
+      cp -a -- "$one" "$draft/" || { status=1; break; }
+    done
+    kill $ticks 2>/dev/null
+    [ $status = 0 ] || exit 1
+    place_for_copy "${1##*/}"
+    note_time "$draft"
+    mv -- "$draft" "$place" || exit 1
+    thin_out "${1##*/}" "$2" ;;
   # One more mod for a server that is there. None of its files is replaced, but another version of the
   # mod is taken out.
   add)
@@ -377,6 +412,118 @@ running() {
 }
 "#;
 
+/// Copies of servers in `backups`.
+pub(super) const COPIES: &str = r#"
+base=$HOME/minecraft
+# Which server a copy is of, on which day it was made and which one it is on that day.
+name_of_copy() {
+  of= day= number=1
+  one=${1##*/}
+  case $one in
+  *-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+  *-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9]*)
+    number=${one##*-} one=${one%-*} ;;
+  *) return 1 ;;
+  esac
+  case $number in *[!0-9]*) return 1 ;; esac
+  of=${one%-????-??-??}
+  day=${one#"$of"-}
+}
+# All of a server, the oldest first: the day, the number and the path.
+copies_of() {
+  for copy in "$base/backups/$1"-*; do
+    [ -f "$copy/inkeeper.json" ] && ! [ -L "$copy" ] && name_of_copy "$copy" && [ "$of" = "$1" ] &&
+      echo "$day $number $copy"
+  done | sort -k 1,1 -k 2,2n
+}
+# The next one of this day, also when earlier ones are gone, so that the order stays right.
+place_for_copy() {
+  mkdir -p "$base/backups" || exit 1
+  today=$(date +%Y-%m-%d)
+  last=$(copies_of "$1" | sed -n "s/^$today \([0-9]*\) .*/\1/p" | tail -n 1)
+  next=$((${last:-0} + 1))
+  while :; do
+    place=$base/backups/$1-$today
+    [ $next = 1 ] || place=$place-$next
+    [ -e "$place" ] || return 0
+    next=$((next + 1))
+  done
+}
+note_time() { date '+%Y-%m-%d %H:%M' > "$1/.inkeeper-copied"; }
+# It gets another name first, so that no half of one is ever left among the others.
+delete_copy() {
+  doomed=$base/.inkeeper-deleted-$$
+  mv -- "$1" "$doomed" && rm -rf -- "$doomed"
+}
+# Deletes the oldest ones until no more than this many are left, or none for 0.
+thin_out() {
+  [ "$2" -gt 0 ] || return 0
+  many=$(copies_of "$1" | wc -l)
+  copies_of "$1" | cut -d' ' -f3- | while IFS= read -r copy && [ $many -gt "$2" ]; do
+    delete_copy "$copy" || exit 1
+    many=$((many - 1))
+  done
+}
+is_copy() {
+  one=${1##*/}
+  [ -n "$one" ] && [ "$1" -ef "$base/backups/$one" ] && [ -f "$1/inkeeper.json" ] || {
+    echo "There is no copy of Inkeeper in $1" >&2
+    exit 1
+  }
+}
+is_server() {
+  one=${1##*/}
+  [ -n "$one" ] && [ "$1" -ef "$base/$one" ] && [ -f "$1/inkeeper.json" ] || {
+    echo "There is no server of Inkeeper in $1" >&2
+    exit 1
+  }
+}
+"#;
+
+/// Tells about the copies of the server in a folder, or about those of all that are gone.
+pub(super) const COPIES_LIST: &str = r#"
+export LC_ALL=C
+for copy in "$base"/backups/*; do
+  [ -f "$copy/inkeeper.json" ] && ! [ -L "$copy" ] || continue
+  name_of_copy "$copy"
+  if [ -n "$1" ]; then [ "$of" = "${1##*/}" ] || continue
+  elif [ -n "$of" ] && [ -f "$base/$of/inkeeper.json" ]; then continue; fi
+  printf 'copy %s\t%s\t%s\t%s\t%s\t' "$(du -sk "$copy" 2>/dev/null | cut -f1)" "$day" "$number" \
+    "$(head -n 1 "$copy/.inkeeper-copied" 2>/dev/null)" "$copy"
+  tr -d '\n\r\t' < "$copy/inkeeper.json"
+  echo
+done
+"#;
+
+pub(super) const RESTORE: &str = r#"
+is_server "$1"
+is_copy "$2"
+if (cd "$1" && running); then echo "It is still running." >&2; exit 1; fi
+cat > "$2/.inkeeper.new" && [ -s "$2/.inkeeper.new" ] || exit 1
+place_for_copy "${1##*/}"
+# Between these two there is no server, so nothing may stop them.
+trap '' HUP TERM
+mv -- "$1" "$place" || exit 1
+mv -- "$2" "$1" || { mv -- "$place" "$1"; exit 1; }
+note_time "$place"
+cd "$1" || exit 1
+mv .inkeeper.new inkeeper.json
+rm -f .inkeeper-copied .server.pid
+{ grep -v '^server-port=' server.properties; echo "server-port=$3"; } > .properties &&
+  mv .properties server.properties
+"#;
+
+pub(super) const DELETE_COPY: &str = r#"
+is_copy "$1"
+delete_copy "$1"
+"#;
+
+pub(super) const KEEP_COPIES: &str = r#"
+is_server "$1"
+cat > "$1/.inkeeper.new" && [ -s "$1/.inkeeper.new" ] && mv "$1/.inkeeper.new" "$1/inkeeper.json" || exit 1
+thin_out "${1##*/}" "$2"
+"#;
+
 pub(super) const START: &str = r#"
 if running; then echo "It is already running."; exit 0; fi
 rm -f .server.pid
@@ -493,5 +640,12 @@ for file in "$HOME"/minecraft/*/inkeeper.json; do
   echo
   systemctl is-enabled --quiet "$(unit_of "$(pwd)")" 2>/dev/null && echo "boots $(pwd)"
 done
+left=0
+for copy in "$HOME"/minecraft/backups/*/inkeeper.json; do
+  [ -f "$copy" ] || continue
+  name_of_copy "${copy%/*}"
+  [ -n "$of" ] && [ -f "$base/$of/inkeeper.json" ] || left=$((left + 1))
+done
+echo "left-copies $left"
 echo "that is all"
 "#;

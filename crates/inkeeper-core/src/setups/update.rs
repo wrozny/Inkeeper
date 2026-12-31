@@ -167,7 +167,8 @@ pub async fn update(
         let kept = lines.iter().filter_map(|line| line.strip_prefix("kept "));
         let kept = kept.map(str::to_owned).collect();
         site.begins(Step::Finish, &[]);
-        let lines = site.run("swap", &[&server.folder], &[]).await?;
+        let copies = about.copies.to_string();
+        let lines = site.run("swap", &[&server.folder, &copies], &[]).await?;
         Ok(Updated {
             about,
             backup: said(&lines, "backup ").unwrap_or_default(),

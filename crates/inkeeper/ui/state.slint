@@ -8,6 +8,7 @@ export enum ToastKind {
     upload-failed, upload-denied, upload-missing, server-full,
     remove-failed, remove-denied, remove-protected,
     copy-failed, copy-denied, copy-stopped,
+    backup-made, backup-failed, restored, restore-failed,
     extract-failed, extract-denied, extract-password, extract-stopped,
     packed-partly, pack-failed, pack-denied, pack-stopped,
     install-failed, install-denied, install-unknown, install-stopped,
@@ -56,7 +57,7 @@ export struct FileRow {
     // The folder that an archive would get for itself; empty for one that holds a single file.
     archive: bool, own-folder: string,
 }
-export enum WorkKind { download, upload, remove, copy, extract, pack, install, set-up, update, add-mod }
+export enum WorkKind { download, upload, remove, copy, extract, pack, install, set-up, update, back-up, add-mod }
 // The percentage is -1 while it is unknown; then the amount says how much has come so far. The count
 // is for deleting, the step for setting something up. Without a name there is no work.
 export struct WorkInfo {
@@ -106,6 +107,8 @@ export struct SetupRow {
     folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
     has-versions: bool,
     pack: string, newer: string,
+    // How many copies of it are kept, 0 for all of them.
+    copies: int,
     // Of a website: its domain, and the port of an application, or 0 for files. It answers when something
     // listens there.
     site: bool, domain: string, app-port: int, answers: bool,
@@ -127,6 +130,8 @@ export struct SetupOptions {
     memory: string, port: string, players: string, message: string, difficulty: int, distance: string, whitelist: bool,
 }
 export enum OptionsState { loading, ready, saving, saved }
+// A copy of a Minecraft server.
+export struct BackupRow { folder: string, when: string, name: string, version: string, size: string }
 // A file in the folder of the mods, or one that was taken out and can be put back.
 export struct ModRow { file: string, removed: bool }
 // The kind is its place in the list of the dialog, the memory in gigabytes.
@@ -229,6 +234,13 @@ export global State {
     in property <string> options-problem;
     // A port that could not be saved because something else uses it.
     in property <string> options-taken;
+    // The copies of one server or of those that are gone, all their sizes together, and what went wrong.
+    in property <[BackupRow]> backups;
+    in property <bool> backups-busy;
+    in property <string> backups-size;
+    in property <string> backups-problem;
+    // How many there are whose server is gone.
+    in property <int> left-backups;
     // Those of one setup, and why they cannot be shown.
     in property <[ModRow]> mods;
     in property <bool> mods-busy;
@@ -397,6 +409,14 @@ export global Actions {
     callback pick-mods(string);
     // Brings its modpack to one of `State.versions`.
     callback update-setup(string, int);
+    // Fills `State.backups` for a setup, or with those whose server is gone.
+    callback look-at-backups(string);
+    // Copies a setup. The others are for one of `State.backups`, by its folder.
+    callback back-up(string);
+    callback restore-backup(string);
+    callback delete-backup(string);
+    // Keeps no more than this many of a setup from now on, or all of them for 0.
+    callback keep-backups(string, int);
     // Fills `State.versions`: of a project of CurseForge, of the modpack in a folder, or without both of
     // TerraFirmaGreg. With both only what fits to the folder.
     callback find-versions(int, string);

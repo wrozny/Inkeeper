@@ -2,6 +2,7 @@
 
 mod access;
 mod arrange;
+mod backups;
 mod clipboard;
 mod drops;
 mod editor;
@@ -69,6 +70,7 @@ pub struct Shell {
     progress: Timer,
     editor: editor::Editor,
     leaving: leaving::Leaving,
+    backups: backups::Backups,
     terminals: terminals::Terminals,
     /// What was dropped and waits for an answer.
     question: Option<drops::Question>,
@@ -140,6 +142,7 @@ impl Shell {
             progress: Timer::default(),
             editor: editor::Editor::default(),
             leaving: leaving::Leaving::default(),
+            backups: backups::Backups::default(),
             terminals: terminals::Terminals::default(),
             question: None,
             rest: drops::Rest::default(),

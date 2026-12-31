@@ -7,11 +7,12 @@ import { Dialog } from "dialog.slint";
 import { Select } from "select.slint";
 import { SetupStep } from "files.slint";
 import { FolderAccess } from "access.slint";
+import { Backups } from "backups.slint";
 import { AdminPart, Machine, SiteForm } from "machine.slint";
 import { State, Actions, ModRow, OptionsState, ProjectRow, Reach, SetupRow, SetupState, WebProblem, WorkKind } from "state.slint";
 
 
-enum Page { overview, types, new, new-site, mods, add, options }
+enum Page { overview, types, new, new-site, mods, add, options, left-backups }
 
 component Setup inherits Rectangle {
     in property <SetupRow> setup;
@@ -407,7 +408,7 @@ component Versions inherits VerticalLayout {
         wrap: word-wrap;
     }
     Label {
-        text: @tr("The version before is kept as a complete copy in the folder minecraft/backups. It takes as much room as now, until you delete it.");
+        text: @tr("The version before is kept as a complete copy, which takes as much room as now. It can be restored and deleted under Copies.");
         wrap: word-wrap;
     }
     if root.setup.state != SetupState.off: Label {
@@ -648,7 +649,7 @@ component Danger inherits VerticalLayout {
         wrap: word-wrap;
     }
     if !root.setup.site: Muted {
-        text: @tr("Copies of earlier versions in the folder minecraft/backups stay.");
+        text: @tr("Its copies stay. They can be deleted under Services afterwards.");
         wrap: word-wrap;
     }
     HorizontalLayout {
@@ -739,6 +740,12 @@ component Options inherits HorizontalLayout {
             selected: root.tab == 2;
             clicked => { root.tab = 2; }
         }
+        if !root.setup.site: Tab {
+            label: @tr("Copies");
+            icon: @image-url("icons/copy.svg");
+            selected: root.tab == 5;
+            clicked => { root.tab = 5; }
+        }
         Tab {
             label: @tr("Agents (MCP)");
             icon: @image-url("icons/agent.svg");
@@ -808,6 +815,12 @@ component Options inherits HorizontalLayout {
             }
         }
         if root.tab == 2: Versions {
+            width: 100%;
+            height: 100%;
+            setup: root.setup;
+            back => { root.back(); }
+        }
+        if root.tab == 5: Backups {
             width: 100%;
             height: 100%;
             setup: root.setup;
@@ -1013,6 +1026,7 @@ export component SetupsDialog inherits Dialog {
         : root.page == Page.new-site ? @tr("New website")
         : root.page == Page.mods || root.page == Page.add ? @tr("Mods for {}", root.chosen.name)
         : root.page == Page.options ? @tr("Options of {}", root.chosen.name)
+        : root.page == Page.left-backups ? @tr("Copies of deleted servers")
         : @tr("Services on {}", State.server.name);
     card-width: 640px;
     card-height: 500px;
@@ -1091,6 +1105,13 @@ export component SetupsDialog inherits Dialog {
         }
         HorizontalLayout {
             spacing: 12px;
+            if State.left-backups > 0: VerticalLayout {
+                alignment: center;
+                TextButton {
+                    label: @tr("Copies of deleted servers…");
+                    clicked => { root.page = Page.left-backups; }
+                }
+            }
             Muted {
                 horizontal-stretch: 1;
             }
@@ -1128,6 +1149,10 @@ export component SetupsDialog inherits Dialog {
     if root.page == Page.options: Options {
         setup: root.chosen;
         first-tab: root.first-tab;
+        back => { root.page = Page.overview; }
+    }
+    if root.page == Page.left-backups: Backups {
+        vertical-stretch: 1;
         back => { root.page = Page.overview; }
     }
     if root.page == Page.add: VerticalLayout {
