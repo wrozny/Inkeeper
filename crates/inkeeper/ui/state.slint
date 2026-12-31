@@ -102,11 +102,11 @@ export enum Reach { unknown, checking, open, blocked }
 // A service on the server. The detail says what it is, the address where it can be
 // reached. The actions call it by its folder.
 export enum SetupState { off, starting, on, busy }
-// The pack is the modpack with its version, and newer the name of a newer version, if there is one.
+// The version is that of the modpack or else of the loader, and newer the name of a newer one, if there is any.
 export struct SetupRow {
     folder: string, name: string, detail: string, address: string, state: SetupState, takes-mods: bool,
-    has-versions: bool,
-    pack: string, newer: string,
+    has-versions: bool, has-pack: bool,
+    version: string, newer: string,
     // How many copies of it are kept, 0 for all of them.
     copies: int,
     // Of a website: its domain, and the port of an application, or 0 for files. It answers when something

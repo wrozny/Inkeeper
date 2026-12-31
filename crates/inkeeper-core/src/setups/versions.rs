@@ -15,6 +15,18 @@ pub enum Kind {
     NeoForge,
 }
 
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Vanilla => "Vanilla",
+            Self::Paper => "Paper",
+            Self::Fabric => "Fabric",
+            Self::Forge => "Forge",
+            Self::NeoForge => "NeoForge",
+        }
+    }
+}
+
 /// A file somewhere on the internet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Remote {
@@ -163,23 +175,46 @@ pub async fn games(kind: Kind) -> Result<Vec<String>, Failure> {
     Ok(known)
 }
 
+/// The version of the loader, or the recommended one, and its file. The plain game has none.
+async fn loader(
+    kind: Kind,
+    game: &str,
+    version: Option<&str>,
+) -> Result<Option<(String, Remote)>, Failure> {
+    Ok(match kind {
+        Kind::Vanilla => None,
+        Kind::Paper => Some(paper(game).await?),
+        Kind::Fabric => Some(fabric(game, version).await?),
+        Kind::Forge => Some(forge(game, version).await?),
+        Kind::NeoForge => Some(neoforge(game, version).await?),
+    })
+}
+
+/// The loader to change to from the installed one, if there is a newer one for the same game.
+pub async fn newer_loader(
+    kind: Kind,
+    game: &str,
+    installed: &str,
+) -> Result<Option<String>, Failure> {
+    let best = loader(kind, game, None).await?;
+    let is_newer = |(version, _): &(String, _)| rank(version) > rank(installed);
+    Ok(best.filter(is_newer).map(|(version, _)| version))
+}
+
+/// What puts the versions of one loader in their order: a beta comes before the finished one.
+fn rank(version: &str) -> (Vec<u32>, bool) {
+    let plain = version.split('-').next().unwrap_or_default();
+    (numbers(plain), plain == version)
+}
+
 /// Finds out what a version needs. Without a loader version it takes the one that is recommended.
-pub async fn program(kind: Kind, game: &str, loader: Option<&str>) -> Result<Program, Failure> {
+pub async fn program(kind: Kind, game: &str, version: Option<&str>) -> Result<Program, Failure> {
     let details = async {
         let games = games_of_mojang().await?;
         let found = games.into_iter().find(|one| one.id == game);
         web::json::<Details>(&found.ok_or(Failure::Missing)?.url, None).await
     };
-    let of_loader = async {
-        Ok(match kind {
-            Kind::Vanilla => None,
-            Kind::Paper => Some(paper(game).await?),
-            Kind::Fabric => Some(fabric(game, loader).await?),
-            Kind::Forge => Some(forge(game, loader).await?),
-            Kind::NeoForge => Some(neoforge(game, loader).await?),
-        })
-    };
-    let (mut details, of_loader) = tokio::try_join!(details, of_loader)?;
+    let (mut details, of_loader) = tokio::try_join!(details, loader(kind, game, version))?;
     let java = details.java.map_or(8, |java| java.major);
     let (loader, file) = match of_loader {
         Some(found) => found,
@@ -450,6 +485,8 @@ mod tests {
         ] {
             assert_eq!(game_of_neoforge(version).as_deref(), game, "{version}");
         }
+        assert!(rank("47.4.14") > rank("47.4.9") && rank("196") > rank("99"));
+        assert!(rank("21.1.93") > rank("21.1.93-beta") && rank("21.1.94-beta") > rank("21.1.93"));
         assert!(is_known("1.12.2") && is_known("1.20.1") && is_known("26.4"));
         assert!(!is_known("1.12") && !is_known("1.8.9"));
     }

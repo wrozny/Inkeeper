@@ -683,6 +683,68 @@ def setups_update_old(env):
 
 
 @case
+def setups_update_plain(env):
+    """A server without a modpack gets a newer Paper for the same game. The world, plugins and all files
+    stay, and the one before is kept. The plain game has nothing newer."""
+    web, window = prepared(env)
+    paper = "fill.papermc.io/v3/projects/paper"
+
+    def offer_paper(build):
+        jar = b"paper %d" % build
+        web.pages[f"dl.test/paper-{build}.jar"] = jar
+        web.pages[f"{paper}/versions/1.20.1/builds/latest"] = {"id": build, "downloads": {"server:default": {
+            "url": f"https://dl.test/paper-{build}.jar", "size": len(jar),
+            "checksums": {"sha256": hashlib.sha256(jar).hexdigest()}}}}
+
+    web.pages[paper] = {"versions": {"1.20": ["1.20.1"]}}
+    offer_paper(99)
+    for name, kind in (("Mine", "Paper (for plugins)"), ("Plain", "Vanilla (without mods)")):
+        if name == "Mine":
+            new_server(window, kind)
+        else:
+            window.click("Add service…")
+            window.click("Minecraft")
+            window.choose("What to set up", kind)
+            window.click("I accept the terms of Minecraft: aka.ms/MinecraftEULA", "Checkbox")
+        window.wait(lambda: window.value("Version", "Combobox") == "1.20.1")
+        window.type("Name", name)
+        window.click("Set up")
+        window.wait(lambda: window.all(name, "ListItem"), 60)
+    place = folder(env, "Mine")
+    for path in ("world/level.dat", "plugins/Essentials.jar", "plugins/Essentials/config.yml", "paper-global.yml"):
+        (place / path).parent.mkdir(parents=True, exist_ok=True)
+        (place / path).write_text(path)
+    start = (place / "start.sh").read_text().replace("MEMORY=", "MEMORY=1")
+    (place / "start.sh").write_text(start, newline="\n")
+    state = lambda: window.all("Mine", "ListItem")[0]["accessibleDescription"]
+    window.click("Start")
+    window.wait(lambda: state() == "Running", 20)
+    assert not window.all("Update…"), "there is nothing newer"
+    window.process.kill()
+
+    offer_paper(100)
+    window = env.window(INKEEPER_WEB=web.address)
+    connected(window)
+    window.click("Services")
+    window.wait(lambda: window.all("Update…"))
+    assert len(window.all("Update…", "Button")) == 1
+    window.click("Update…")
+    window.wait(lambda: window.value("Version", "Combobox") == "Paper 100")
+    window.click("Update")
+    window.shows("Updated")
+    window.wait(lambda: state() == "Running", 20)
+    window.wait(lambda: not window.all("Update…"))
+    assert not window.all("Your changes were kept")
+    assert (place / "server.jar").read_bytes() == b"paper 100"
+    assert json.loads((place / "inkeeper.json").read_text())["loader"] == "100"
+    assert (place / "start.sh").read_text() == start
+    for path in ("world/level.dat", "plugins/Essentials.jar", "plugins/Essentials/config.yml", "paper-global.yml"):
+        assert (place / path).read_text() == path
+    [backup] = (env.files / "minecraft" / "backups").iterdir()
+    assert (backup / "server.jar").read_bytes() == b"paper 99" and (backup / "world" / "level.dat").exists()
+
+
+@case
 def setups_update_cancelled(env):
     """An update that fails or is cancelled leaves the server as it was."""
     web, window = prepared(env)

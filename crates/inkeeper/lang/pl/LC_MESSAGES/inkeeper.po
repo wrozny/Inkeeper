@@ -1568,3 +1568,6 @@ msgstr "Kopie usuniętych serwerów"
 
 msgid "Copies of deleted servers…"
 msgstr "Kopie usuniętych serwerów…"
+
+msgid "The world, mods, plugins and settings stay as they are, and so does the version of Minecraft."
+msgstr "Świat, mody, wtyczki i ustawienia zostają bez zmian, tak samo wersja Minecrafta."

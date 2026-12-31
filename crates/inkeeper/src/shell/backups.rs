@@ -8,6 +8,7 @@ use crate::{BackupRow, ToastKind, ToastRow, tree::size, work::Job};
 use inkeeper_core::setups::{
     backups::{self, Backup},
     minecraft::Failure,
+    versions::Kind,
 };
 
 #[derive(Default)]
@@ -61,10 +62,10 @@ impl Shell {
             folder: (&one.folder).into(),
             when: (&one.when).into(),
             name: (&one.about.name).into(),
-            version: if one.about.pack.is_empty() {
-                format!("Minecraft {}", one.about.game).into()
+            version: if one.about.pack.is_empty() && one.about.kind != Kind::Vanilla {
+                format!("Minecraft {} · {}", one.about.game, one.about.version()).into()
             } else {
-                (&one.about.pack).into()
+                one.about.version().into()
             },
             size: size(one.size).into(),
         };

@@ -382,7 +382,7 @@ component VersionChoice inherits VerticalLayout {
     }
 }
 
-// Another version of the modpack, and what happens then.
+// Another version of the modpack or the loader, and what happens then.
 component Versions inherits VerticalLayout {
     in property <SetupRow> setup;
     callback back();
@@ -393,7 +393,7 @@ component Versions inherits VerticalLayout {
     Labeled {
         label: @tr("Installed");
         Label {
-            text: root.setup.pack;
+            text: root.setup.version;
             overflow: elide;
         }
     }
@@ -404,7 +404,8 @@ component Versions inherits VerticalLayout {
         wrap: word-wrap;
     }
     Label {
-        text: @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.");
+        text: root.setup.has-pack ? @tr("The world, mods you have added and files you have changed stay as they are. Mods you have removed stay away.")
+            : @tr("The world, mods, plugins and settings stay as they are, and so does the version of Minecraft.");
         wrap: word-wrap;
     }
     Label {

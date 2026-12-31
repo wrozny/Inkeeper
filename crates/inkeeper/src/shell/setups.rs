@@ -46,7 +46,7 @@ const FOR_SYSTEM: u32 = 700;
 /// How long an answer about newer versions is good for.
 const FRESH: Duration = Duration::from_secs(60 * 60);
 
-/// What is known about a newer version of a modpack.
+/// What is known about a newer version of a modpack or of what the game runs on.
 struct Newer {
     /// The version that was there when it was asked.
     than: String,
@@ -117,16 +117,6 @@ fn problem(failure: &web::Failure) -> WebProblem {
     }
 }
 
-fn loader_name(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Vanilla => "Vanilla",
-        Kind::Paper => "Paper",
-        Kind::Fabric => "Fabric",
-        Kind::Forge => "Forge",
-        Kind::NeoForge => "NeoForge",
-    }
-}
-
 fn takes_mods(kind: Kind) -> bool {
     !matches!(kind, Kind::Vanilla | Kind::Paper)
 }
@@ -173,7 +163,7 @@ impl Shell {
         );
     }
 
-    /// Whether the makers of the modpacks have newer versions. When nobody answers, it is asked again
+    /// Whether the makers of the modpacks and loaders have newer versions. When nobody answers, it is asked again
     /// later: it is an offer, not something the user waits for.
     fn look_for_newer(&mut self) {
         let mut key = None;
@@ -181,21 +171,21 @@ impl Shell {
             let (folder, about) = (one.folder.clone(), one.about.clone());
             let known = self.setups.newer.get(&folder);
             let is_known =
-                |known: &Newer| known.than == about.pack && known.asked.elapsed() < FRESH;
-            if about.pack.is_empty() || known.is_some_and(is_known) {
+                |known: &Newer| known.than == about.version() && known.asked.elapsed() < FRESH;
+            if !update::has_versions(&about) || known.is_some_and(is_known) {
                 continue;
             }
             self.setups.newer.insert(
                 folder.clone(),
                 Newer {
-                    than: about.pack.clone(),
+                    than: about.version(),
                     asked: Instant::now(),
                     version: None,
                 },
             );
             let key = key.get_or_insert_with(|| secrets::load(secrets::CURSEFORGE));
             let key = key.clone();
-            let than = about.pack.clone();
+            let than = about.version();
             self.link.ask_anyway(
                 async move { update::newer(&about, key.as_deref()).await },
                 move |shell, version| {
@@ -232,7 +222,7 @@ impl Shell {
             let about = &one.about;
             let mut parts = vec![format!("Minecraft {}", about.game)];
             if about.kind != Kind::Vanilla {
-                parts.push(format!("{} {}", loader_name(about.kind), about.loader));
+                parts.push(format!("{} {}", about.kind.name(), about.loader));
             }
             if !about.pack.is_empty() {
                 parts.insert(0, about.pack.clone());
@@ -248,11 +238,12 @@ impl Shell {
                     port => format!("{host}:{port}").into(),
                 },
                 newer: (setups.newer.get(&one.folder))
-                    .filter(|newer| newer.than == about.pack)
+                    .filter(|newer| newer.than == about.version())
                     .and_then(|newer| newer.version.as_deref())
                     .unwrap_or_default()
                     .into(),
-                pack: (&about.pack).into(),
+                version: about.version().into(),
+                has_pack: !about.pack.is_empty(),
                 state: if setups.switching.contains(&one.folder) || self.work.is_about(&one.folder)
                 {
                     SetupState::Busy

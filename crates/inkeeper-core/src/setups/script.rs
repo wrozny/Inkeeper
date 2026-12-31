@@ -301,6 +301,10 @@ def read(path):
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
         return file.read()
 
+# Without a pack nobody has noted what came with it: all the files there are those of the owner.
+def brought(path):
+    return json.loads(read(path)) if os.path.isfile(path) else {}
+
 def write(path, text):
     with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
         file.write(text)
@@ -320,13 +324,13 @@ def names(old, new, listed):
             return os.listdir(os.path.join(folder, name))
         except OSError:
             return []
-    say("was", [one[5:] for one in json.loads(read(listed)) if one.startswith("mods/") and one.count("/") == 1])
+    say("was", [one[5:] for one in brought(listed) if one.startswith("mods/") and one.count("/") == 1])
     say("has", inside(old, "mods"))
     say("off", inside(old, "mods-removed"))
     say("new", inside(new, "mods"))
 
 def merge(old, new, listed, leave, drop):
-    before, now = json.loads(read(listed)), json.loads(read(os.path.join(new, LIST)))
+    before, now = brought(listed), brought(os.path.join(new, LIST))
     leave = set(leave.split("\n"))
     top = lambda one: one.split("/")[0]
     def stays(one):
